@@ -2,10 +2,12 @@ package eu.kanade.tachiyomi.data.sync
 
 import android.app.Application
 import eu.kanade.domain.sync.SyncPreferences
+import eu.kanade.domain.sync.models.SyncSettings
 import eu.kanade.tachiyomi.data.backup.create.BackupOptions
 import eu.kanade.tachiyomi.data.backup.models.Backup
 import eu.kanade.tachiyomi.data.backup.models.BackupChapter
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
+import eu.kanade.tachiyomi.data.backup.models.BackupPreference
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.sync.models.SyncTriggerOptions
@@ -281,12 +283,14 @@ class SyncManager(
             return true
         }
 
+        val syncOptions = syncPreferences.getSyncSettings()
         val (favorites, nonFavorites) = splitFavorites(remoteBackup)
+        val nonFavoritesToApply = if (syncOptions.libraryEntries) nonFavorites else emptyList()
         // ZOUKAN -->
         // The sections a restore with errors left behind are restored again, with no entry to restore
         // (at most MAX_SECTION_RETRIES syncs in a row: see sectionRetries)
         val retrySections = favorites.isEmpty() && sectionsPending().get() && sectionRetries().get() < MAX_SECTION_RETRIES
-        if (!snapshotThenUpdateNonFavorites(favorites, nonFavorites, alwaysSnapshot = retrySections)) return false
+        if (!snapshotThenUpdateNonFavorites(favorites, nonFavoritesToApply, alwaysSnapshot = retrySections)) return false
         // ZOUKAN <--
 
         if (favorites.isEmpty() /* ZOUKAN --> */ && !retrySections /* ZOUKAN <-- */) {
@@ -305,11 +309,13 @@ class SyncManager(
         }
 
         val merged = backup.copy(
-            backupManga = favorites,
+            backupManga = favorites.onEach { it.dropPartsNotSynced(syncOptions) },
             backupCategories = remoteBackup.backupCategories,
             backupSources = remoteBackup.backupSources,
-            backupPreferences = remoteBackup.backupPreferences,
-            backupSourcePreferences = remoteBackup.backupSourcePreferences,
+            backupPreferences = remoteBackup.backupPreferences.withoutPrivate(syncOptions),
+            backupSourcePreferences = remoteBackup.backupSourcePreferences.map {
+                it.copy(prefs = it.prefs.withoutPrivate(syncOptions))
+            },
             backupExtensionStores = remoteBackup.backupExtensionStores,
             backupSavedSearches = remoteBackup.backupSavedSearches,
             backupFeeds = remoteBackup.backupFeeds,
@@ -319,11 +325,22 @@ class SyncManager(
             // ZOUKAN -->
             // Extension stores decide whose code runs. Nobody confirms a sync, so it never adds a
             // store or changes a signing key; the user adds those by hand (Settings restore asks)
-            val (restorable, skipped) = backups.withoutNewExtensionStores(merged)
+            val (restorable, skipped) = if (syncOptions.extensionStores) {
+                backups.withoutNewExtensionStores(merged)
+            } else {
+                merged to emptyList()
+            }
             // ZOUKAN <--
             backups.restore(
                 restorable,
-                RestoreOptions(appSettings = true, sourceSettings = true, libraryEntries = true, extensionStores = true),
+                RestoreOptions(
+                    libraryEntries = syncOptions.libraryEntries,
+                    categories = syncOptions.categories,
+                    appSettings = syncOptions.appSettings,
+                    extensionStores = syncOptions.extensionStores,
+                    sourceSettings = syncOptions.sourceSettings,
+                    savedSearchesFeeds = syncOptions.savedSearchesFeeds,
+                ),
                 isSync = true,
             ) to skipped
         }
@@ -513,6 +530,24 @@ class SyncManager(
     }
     // ZOUKAN <--
 
+    private fun List<BackupPreference>.withoutPrivate(syncOptions: SyncSettings): List<BackupPreference> =
+        if (syncOptions.privateSettings) this else filterNot { Preference.isPrivate(it.key) }
+
+    private fun BackupManga.dropPartsNotSynced(syncOptions: SyncSettings) {
+        if (!syncOptions.chapters) chapters = emptyList()
+        if (!syncOptions.tracking) tracking = emptyList()
+        if (!syncOptions.history) history = emptyList()
+        if (!syncOptions.customInfo) {
+            customTitle = null
+            customArtist = null
+            customAuthor = null
+            customDescription = null
+            customGenre = null
+            customStatus = 0
+            customThumbnailUrl = null
+        }
+    }
+
     private suspend fun allManga(): List<Manga> = handler.awaitList { mangasQueries.getAllManga(::mapManga) }
 
     private suspend fun isMangaDifferent(local: Manga, remote: BackupManga): Boolean {
@@ -527,6 +562,7 @@ class SyncManager(
         val localCategories = getCategories.await(local.id).map { it.order }
         return chaptersDiffer(localChapters, remote.chapters) ||
             local.version != remote.version ||
+            local.favorite != remote.favorite ||
             localCategories.toSet() != remote.categories.toSet()
     }
 
@@ -537,13 +573,13 @@ class SyncManager(
         return localMap.any { (url, chapter) -> remoteMap[url]?.version != chapter.version }
     }
 
-    private suspend fun splitFavorites(backup: Backup): Pair<List<BackupManga>, List<BackupManga>> {
-        val local = allManga().associateBy { Triple(it.source, it.url, it.title) }
+    internal suspend fun splitFavorites(backup: Backup): Pair<List<BackupManga>, List<BackupManga>> {
+        val local = allManga().associateBy { Pair(it.source, it.url) }
         val favorites = mutableListOf<BackupManga>()
         val nonFavorites = mutableListOf<BackupManga>()
         backup.backupManga.forEach { remote ->
             if (remote.favorite) {
-                val match = local[Triple(remote.source, remote.url, remote.title)]
+                val match = local[Pair(remote.source, remote.url)]
                 if (match == null || isMangaDifferent(match, remote)) favorites.add(remote)
             } else {
                 nonFavorites.add(remote)
@@ -577,7 +613,12 @@ class SyncManager(
                 return false
             }
         }
-        val update = updateLocalManga ?: { manga -> mangaRestorer.updateManga(manga) }
+        val update = updateLocalManga ?: { manga ->
+            mangaRestorer.updateManga(manga)
+            manga.favoriteModifiedAt?.let { ts ->
+                handler.await { mangasQueries.setFavoriteModifiedAt(ts, manga.id) }
+            }
+        }
         changes.forEach { update(it) }
         return true
     }
@@ -585,11 +626,11 @@ class SyncManager(
     /** The local entries whose favorite state the remote's [nonFavorites] change, as they will be written. */
     private suspend fun nonFavoriteChanges(nonFavorites: List<BackupManga>): List<Manga> {
         if (nonFavorites.isEmpty()) return emptyList()
-        val local = allManga().associateBy { Triple(it.source, it.url, it.title) }
+        val local = allManga().associateBy { Pair(it.source, it.url) }
         return nonFavorites.mapNotNull { remote ->
-            local[Triple(remote.source, remote.url, remote.title)]
+            local[Pair(remote.source, remote.url)]
                 ?.takeIf { it.favorite != remote.favorite }
-                ?.copy(favorite = remote.favorite)
+                ?.copy(favorite = remote.favorite, favoriteModifiedAt = remote.favoriteModifiedAt)
         }
     }
     // ZOUKAN <--

@@ -215,7 +215,7 @@ class DatabaseMigrationTest {
     }
 
     @ParameterizedTest(name = "version {0}")
-    @ValueSource(longs = [4, 14, 20, 21, 26, 27, 28, 38, 47])
+    @ValueSource(longs = [4, 14, 20, 21, 26, 27, 28, 38, 47, 48])
     fun `an old database keeps every row and gets the newest schema`(version: Long) {
         val key = OldDatabases.key(version.toInt())
         val file = file()

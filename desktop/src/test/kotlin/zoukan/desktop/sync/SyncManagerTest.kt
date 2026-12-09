@@ -222,4 +222,47 @@ class SyncManagerTest {
 
         writes shouldBe emptyList()
     }
+
+    @Test
+    fun `non-favorite sync matches by source and url even when title changed and preserves favoriteModifiedAt`() = runBlocking {
+        val writes = mutableListOf<String>()
+        val written = mutableListOf<Manga>()
+        val manager = withSnapshots(writes, written)
+        val remote = BackupManga(source = 1, url = "/a", title = "Renamed Title").apply {
+            favorite = false
+            favoriteModifiedAt = 123_456L
+        }
+
+        manager.snapshotThenUpdateNonFavorites(favorites = emptyList(), nonFavorites = listOf(remote)) shouldBe true
+
+        written.single().favorite shouldBe false
+        written.single().favoriteModifiedAt shouldBe 123_456L
+    }
+
+    @Test
+    fun `splitFavorites matches by source and url and flags entries whose favorite status differs`() = runBlocking {
+        val manager = SyncManager(
+            context = mockk<Application>(relaxed = true),
+            handler = handler,
+            syncPreferences = preferences,
+            getCategories = mockk { coEvery { await(7L) } returns emptyList() },
+            dirs = ZoukanDirs(root),
+        )
+        val localNonFavorite = local.copy(favorite = false, version = 5L)
+        coEvery { handler.awaitList<Manga>(any(), any()) } returns listOf(localNonFavorite)
+        coEvery { handler.await<List<tachiyomi.data.Chapters>>(any(), any()) } returns emptyList()
+
+        val remote = eu.kanade.tachiyomi.data.backup.models.Backup(
+            backupManga = listOf(
+                BackupManga(source = 1, url = "/a", title = "Renamed Title").apply {
+                    favorite = true
+                    version = 5L
+                },
+            ),
+        )
+        val (favorites, nonFavorites) = manager.splitFavorites(remote)
+
+        favorites.size shouldBe 1
+        nonFavorites shouldBe emptyList()
+    }
 }

@@ -93,10 +93,28 @@ class MangaRestorer(
             manga = EXHMigrations.migrateBackupEntry(manga)
             // SY <--
             val restoredManga = if (dbManga == null) {
-                restoreNewManga(manga)
+                restoreNewManga(manga).also { created ->
+                    // ZOUKAN -->
+                    // 48.sqm narrowed update_last_favorited_at_mangas to favorite changes, so inserting a
+                    // favorite would leave favorite_modified_at NULL when a backup omits it; set one so
+                    // getMangasWithFavoriteTimestamp still includes restored favorites in sync.
+                    if (manga.favorite) {
+                        val favoriteModifiedAt = manga.favoriteModifiedAt ?: (System.currentTimeMillis() / 1000)
+                        mangasQueries.setFavoriteModifiedAt(favoriteModifiedAt, created.id)
+                    }
+                    // ZOUKAN <--
+                }
             } else {
                 restoreExistingManga(manga, dbManga)
             }
+
+            // KMK -->
+            // Applying the synced library state fires the favorite trigger, which stamps this device's time on it.
+            // Keep the synced time, so the next sync doesn't take this copy as the latest library change.
+            if (isSync) {
+                manga.favoriteModifiedAt?.let { mangasQueries.setFavoriteModifiedAt(it, restoredManga.id) }
+            }
+            // KMK <--
 
             restoreMangaDetails(
                 manga = restoredManga,
@@ -140,6 +158,7 @@ class MangaRestorer(
             // The source's own values, not the custom ones the getters return. Komikku writes an
             // entry that is part of a merged entry twice; on the second pass the custom info is
             // already restored, and author and description would overwrite the source's.
+            ogTitle = newer.ogTitle,
             ogAuthor = newer.ogAuthor,
             ogArtist = newer.ogArtist,
             ogDescription = newer.ogDescription,
@@ -148,6 +167,13 @@ class MangaRestorer(
             ogStatus = newer.ogStatus,
             // ZOUKAN <--
             // SY <--
+            chapterFlags = newer.chapterFlags,
+            viewerFlags = newer.viewerFlags,
+            updateStrategy = newer.updateStrategy,
+            // KMK -->
+            notes = newer.notes,
+            memo = newer.memo,
+            // KMK <--
             initialized = this.initialized || newer.initialized,
             version = newer.version,
         )
@@ -206,7 +232,13 @@ class MangaRestorer(
 
                 when {
                     dbChapter == null -> chapter // New chapter
-                    chapter.forComparison() == dbChapter.forComparison() -> null // Same state; skip
+                    chapter.forComparison() == dbChapter.forComparison() -> {
+                        if (isSync && chapter.version != dbChapter.version) {
+                            chapter.copy(id = dbChapter.id)
+                        } else {
+                            null // Same state; skip
+                        }
+                    }
                     else -> updateChapterBasedOnSyncState(chapter, dbChapter) // Update existed chapter
                 }
             }
