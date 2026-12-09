@@ -58,6 +58,8 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import xyz.nulldev.androidcompat.io.sharedprefs.ForTestsOnly
 import xyz.nulldev.androidcompat.io.sharedprefs.JavaSharedPreferences
+import zoukan.desktop.DataFolderLocation
+import zoukan.desktop.DataFolderSource
 import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.app.FileRequest
 import zoukan.desktop.app.SystemEffects
@@ -78,6 +80,17 @@ import zoukan.i18n.desktop.cleanup_preview_read
 import zoukan.i18n.desktop.cleanup_preview_trash
 import zoukan.i18n.desktop.cleanup_preview_unfinished
 import zoukan.i18n.desktop.could_not_leave_storage_folder_out_of_time_machine
+import zoukan.i18n.desktop.data_folder
+import zoukan.i18n.desktop.data_folder_change_warning
+import zoukan.i18n.desktop.data_folder_has_database
+import zoukan.i18n.desktop.data_folder_is_synced
+import zoukan.i18n.desktop.data_folder_override_note
+import zoukan.i18n.desktop.data_folder_pending
+import zoukan.i18n.desktop.data_folder_pending_portable
+import zoukan.i18n.desktop.data_folder_portable_active
+import zoukan.i18n.desktop.data_folder_portable_note
+import zoukan.i18n.desktop.data_folder_secret_store_note
+import zoukan.i18n.desktop.open_the_data_folder
 import zoukan.i18n.desktop.plain_http_refused
 import zoukan.i18n.desktop.replace
 import zoukan.i18n.desktop.replace_server_library
@@ -87,6 +100,7 @@ import zoukan.i18n.desktop.reset_the_last_sync_time
 import zoukan.i18n.desktop.storage_change_warning
 import zoukan.i18n.desktop.storage_folder_has_downloads
 import zoukan.i18n.desktop.storage_folder_may_be_synced
+import zoukan.i18n.desktop.use_app_folder
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -730,5 +744,201 @@ class SyncSettingsValidationTest {
         onNodeWithText(localized(MR.strings.action_save)).performClick()
         waitForIdle()
         preference.get() shouldBe "https://example.com/dav"
+    }
+}
+
+@OptIn(ExperimentalTestApi::class)
+class DataFolderPreferenceTest {
+
+    @TempDir
+    lateinit var temp: File
+
+    @AfterEach
+    fun restoreEffects() {
+        SystemEffects.current = SystemEffects.Native
+    }
+
+    @Test
+    fun `choosing a custom data folder asks first, cancel writes nothing, and confirm saves pointer file`() = runDesktopComposeUiTest {
+        val defaultRoot = File(temp, "default").apply { mkdirs() }
+        val customDir = File(temp, "custom").apply { mkdirs() }
+        val dirs = ZoukanDirs(
+            root = defaultRoot,
+            localRoot = defaultRoot,
+            hidesFromSpotlight = false,
+            isDefaultRoot = true,
+            source = DataFolderSource.DEFAULT,
+            defaultRoot = defaultRoot,
+            portableRoot = null,
+        )
+        SystemEffects.current = object : SystemEffects by SystemEffects.Native {
+            override fun pickFolder(window: java.awt.Window?, title: String, start: File): File? = customDir
+        }
+        val controller = DataSettingsController(dirs, ioDispatcher = Dispatchers.Unconfined)
+        setContent { DataFolderPreference(dirs = dirs, controller = controller) }
+        waitForIdle()
+
+        onNodeWithText(localized(DMR.strings.data_folder)).performClick()
+        waitForIdle()
+        onNodeWithText(localized(DMR.strings.data_folder_change_warning, defaultRoot.path)).assertExists()
+
+        // Cancel writes nothing
+        onNodeWithText(localized(MR.strings.action_cancel)).performClick()
+        waitForIdle()
+        DataFolderLocation.pointerFile(defaultRoot).exists() shouldBe false
+
+        // Confirm writes data-folder.txt and updates subtitle + Reset button
+        onNodeWithText(localized(DMR.strings.data_folder)).performClick()
+        waitForIdle()
+        onNodeWithText(localized(MR.strings.action_ok)).performClick()
+        waitForIdle()
+
+        DataFolderLocation.readConfigured(defaultRoot) shouldBe customDir.absoluteFile.normalize()
+        onNodeWithText(localized(DMR.strings.data_folder_pending, customDir.absoluteFile.normalize().path), substring = true)
+            .assertExists()
+        onNodeWithText(localized(MR.strings.action_reset)).assertExists()
+    }
+
+    @Test
+    fun `Use app folder enables portable mode after confirmation and Reset clears it while empty`() = runDesktopComposeUiTest {
+        val defaultRoot = File(temp, "default").apply { mkdirs() }
+        val portableDir = File(temp, "app/data").apply { parentFile.mkdirs() }
+        val dirs = ZoukanDirs(
+            root = defaultRoot,
+            localRoot = defaultRoot,
+            hidesFromSpotlight = false,
+            isDefaultRoot = true,
+            source = DataFolderSource.DEFAULT,
+            defaultRoot = defaultRoot,
+            portableRoot = portableDir,
+        )
+        val controller = DataSettingsController(dirs, ioDispatcher = Dispatchers.Unconfined)
+        setContent { DataFolderPreference(dirs = dirs, controller = controller) }
+        waitForIdle()
+
+        onNodeWithText(localized(DMR.strings.use_app_folder)).performClick()
+        waitForIdle()
+        onNodeWithText(localized(DMR.strings.data_folder_portable_note)).assertExists()
+        // Folder is not created until confirmed
+        portableDir.exists() shouldBe false
+
+        onNodeWithText(localized(MR.strings.action_ok)).performClick()
+        waitForIdle()
+        portableDir.isDirectory shouldBe true
+        onNodeWithText(
+            localized(DMR.strings.data_folder_pending_portable, portableDir.absoluteFile.normalize().path),
+            substring = true,
+        ).assertExists()
+
+        // Resetting a pending change back to the currently running folder reverts immediately without a restart dialog
+        onNodeWithText(localized(MR.strings.action_reset)).performClick()
+        waitForIdle()
+        onNodeWithText(localized(DMR.strings.data_folder_change_warning, defaultRoot.path)).assertDoesNotExist()
+        portableDir.exists() shouldBe false
+        onNodeWithText(localized(DMR.strings.use_app_folder)).assertExists()
+    }
+
+    @Test
+    fun `Reset while running on a configured folder asks first and clears pointer file on confirm`() = runDesktopComposeUiTest {
+        val defaultRoot = File(temp, "default").apply { mkdirs() }
+        val configuredDir = File(temp, "configured").apply { mkdirs() }
+        DataFolderLocation.writeConfigured(defaultRoot, configuredDir)
+        val dirs = ZoukanDirs(
+            root = configuredDir,
+            localRoot = configuredDir,
+            hidesFromSpotlight = false,
+            source = DataFolderSource.CONFIGURED,
+            defaultRoot = defaultRoot,
+            portableRoot = null,
+        )
+        val controller = DataSettingsController(dirs, ioDispatcher = Dispatchers.Unconfined)
+        setContent { DataFolderPreference(dirs = dirs, controller = controller) }
+        waitForIdle()
+
+        onNodeWithText(localized(MR.strings.action_reset)).performClick()
+        waitForIdle()
+        onNodeWithText(localized(DMR.strings.data_folder_change_warning, configuredDir.path)).assertExists()
+
+        onNodeWithText(localized(MR.strings.action_ok)).performClick()
+        waitForIdle()
+        DataFolderLocation.readConfigured(defaultRoot) shouldBe null
+        onNodeWithText(localized(DMR.strings.data_folder_pending, defaultRoot.absoluteFile.normalize().path), substring = true)
+            .assertExists()
+        onNodeWithText(localized(MR.strings.action_reset)).assertDoesNotExist()
+    }
+
+    @Test
+    fun `override and active portable mode show their notes and hide change actions`() = runDesktopComposeUiTest {
+        val defaultRoot = File(temp, "default").apply { mkdirs() }
+        val portableDir = File(temp, "app/data").apply { mkdirs() }
+        val overrideDirs = ZoukanDirs(
+            root = File(temp, "override").apply { mkdirs() },
+            localRoot = File(temp, "override"),
+            hidesFromSpotlight = false,
+            source = DataFolderSource.OVERRIDE,
+            defaultRoot = defaultRoot,
+            portableRoot = portableDir,
+        )
+        var activeDirs by mutableStateOf(overrideDirs)
+        setContent {
+            val controller = DataSettingsController(activeDirs, ioDispatcher = Dispatchers.Unconfined)
+            DataFolderPreference(dirs = activeDirs, controller = controller)
+        }
+        waitForIdle()
+
+        onNodeWithText(localized(DMR.strings.data_folder_override_note), substring = true).assertExists()
+        onNodeWithText(localized(DMR.strings.use_app_folder)).assertDoesNotExist()
+        onNodeWithText(localized(MR.strings.action_reset)).assertDoesNotExist()
+
+        activeDirs = ZoukanDirs(
+            root = portableDir,
+            localRoot = portableDir,
+            hidesFromSpotlight = false,
+            source = DataFolderSource.PORTABLE,
+            defaultRoot = defaultRoot,
+            portableRoot = portableDir,
+        )
+        waitForIdle()
+
+        onNodeWithText(localized(DMR.strings.data_folder_portable_active), substring = true).assertExists()
+        onNodeWithText(localized(DMR.strings.use_app_folder)).assertDoesNotExist()
+        onNodeWithText(localized(MR.strings.action_reset)).assertDoesNotExist()
+    }
+
+    @Test
+    fun `DataFolderChangeDialog renders database, portable, secret store, cloud sync notes and actions`() = runDesktopComposeUiTest {
+        val current = File(temp, "current")
+        val target = File(temp, "target")
+        var opened = 0
+        var confirmed = 0
+        var dismissed = 0
+
+        setContent {
+            DataFolderChangeDialog(
+                currentRoot = current,
+                newRoot = target,
+                hasDatabase = true,
+                isPortable = true,
+                cloudSync = StorageLocation.CloudSync.SYNCED,
+                onOpenCurrent = { opened++ },
+                onConfirm = { confirmed++ },
+                onDismiss = { dismissed++ },
+            )
+        }
+
+        onNodeWithText(target.path).assertExists()
+        onNodeWithText(localized(DMR.strings.data_folder_change_warning, current.path)).assertExists()
+        onNodeWithText(localized(DMR.strings.data_folder_portable_note)).assertExists()
+        onNodeWithText(localized(DMR.strings.data_folder_has_database)).assertExists()
+        onNodeWithText(localized(DMR.strings.data_folder_secret_store_note)).assertExists()
+        onNodeWithText(localized(DMR.strings.data_folder_is_synced)).assertExists()
+
+        onNodeWithText(localized(DMR.strings.open_the_data_folder)).performClick()
+        onNodeWithText(localized(MR.strings.action_ok)).performClick()
+        waitForIdle()
+
+        opened shouldBe 1
+        confirmed shouldBe 1
+        dismissed shouldBe 1
     }
 }

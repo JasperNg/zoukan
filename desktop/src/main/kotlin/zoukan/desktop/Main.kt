@@ -58,7 +58,7 @@ Commands:
 Only one Zoukan can use a data folder at a time: the commands that start the runtime on it
 (status, backup create and restore, library update, browser) refuse while the app is running.
 
-Data folder: -Dzoukan.dataDir=<path> or ZOUKAN_DATA_DIR overrides the default.
+Data folder: Settings > Data and storage chooses a folder or portable mode (a "data" folder beside the app, "Zoukan-data" beside Zoukan.app on macOS). -Dzoukan.dataDir=<path> or ZOUKAN_DATA_DIR overrides everything.
 
 Exit codes: 0 success, 1 the command failed, 2 bad usage.
 """

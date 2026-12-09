@@ -59,7 +59,7 @@ classes to ones that test the boundary.
 | Block lists the user adds by address | `zoukan.desktop.browser.blocking.UserBlockListsTest`, `zoukan.desktop.browser.blocking.ContentBlockingTest`, `zoukan.desktop.browser.blocking.BlockListUpdaterTest` | |
 | Extension packages | `zoukan.extension.ExtensionVerificationTest`, `zoukan.extension.DesktopExtensionLoaderTest`, `zoukan.extension.PreferenceConvertedJarHashesTest`, `zoukan.extension.ApkConverterTest` | The trust grants are tested only for being left out of backups (`ExtensionTrustTest`); what an extension does once it runs is not contained (an accepted risk) |
 | Files the user opens | `zoukan.desktop.local.ArchivesTest`, `zoukan.desktop.local.LocalSourcePathTest`, `zoukan.desktop.local.EpubExternalEntityTest`, `zoukan.desktop.property.ComicInfoEntityTest`, `zoukan.desktop.backup.BackupCodecTest` | |
-| Same-user processes | `zoukan.desktop.DataFolderPrivacyTest`, `zoukan.desktop.secrets.EncryptedFileSystemTest`, `zoukan.desktop.backup.BackupPermissionsTest`, `zoukan.desktop.app.SingleInstanceTest` | No test checks that the installer is verified again just before it runs, so a file another program swaps after the download and before the install is not known to be caught |
+| Same-user processes | `zoukan.desktop.DataFolderPrivacyTest`, `zoukan.desktop.DataFolderLocationTest`, `zoukan.desktop.secrets.EncryptedFileSystemTest`, `zoukan.desktop.backup.BackupPermissionsTest`, `zoukan.desktop.app.SingleInstanceTest` | No test checks that the installer is verified again just before it runs, so a file another program swaps after the download and before the install is not known to be caught |
 | The OS secret store | `zoukan.desktop.db.DesktopDatabaseKeyTest`, `zoukan.desktop.secrets.FileCipherTest`, `zoukan.desktop.download.DownloadSafetyTest`, `zoukan.desktop.secrets.SecretStoreFailureTest`, `zoukan.desktop.secrets.FileSecretStoreContractTest`, `zoukan.desktop.secrets.MacKeychainStoreContractTest`, `zoukan.desktop.secrets.WindowsCredentialStoreContractTest` | The Keychain contract test is opt-in (`ZOUKAN_KEYCHAIN_TESTS=true`, set on CI's macOS runner), and the Credential Manager one skips in a logon with no Credential Manager (SSH) |
 
 ## Extensions
@@ -372,20 +372,26 @@ Residual risk:
 
    **Data folder.** On POSIX systems the data folder is made `0700` at every start when it is
    Zoukan's own per-platform folder, or when Zoukan created it on that start; a folder chosen with
-   the data folder override (`zoukan.dataDir` or `ZOUKAN_DATA_DIR`) that already existed keeps the
-   permissions its owner gave it, and a data folder that is a symbolic link is not changed. On
-   macOS the log, crash and reports folders, the caches (Coil's image cache, the chapter cache,
-   FFmpeg's natives and the Android layer's cache folder) and the app's temporary folder take a
-   `.noindex` name (`logs.noindex`, `crashes.noindex`, `reports.noindex`, `cache/images.noindex`,
-   `cache/archives.noindex`, `cache/tmp.noindex`, `cache/javacpp.noindex`,
-   `android/android-compat/appdata/cache.noindex`), so Spotlight does not index them, and carry
-   Time Machine's exclusion (as `tmutil addexclusion` sets it), as does `updates/`, which is
-   created at start so the first downloaded installer is already excluded. One of these folders
-   that is a symbolic link is skipped (noted in the log), so the folder it points to is never
-   created or excluded, and every extended-attribute call uses `XATTR_NOFOLLOW`, so it acts on
-   the path itself and never on a link's target. A profile with the old
-   names has them renamed at start; if a rename fails, the old folder is used for that run. Code:
-   `desktop/.../DataFolderPrivacy.kt`, `ZoukanDirs`.
+   the data folder override (`zoukan.dataDir` or `ZOUKAN_DATA_DIR`), portable mode, or
+   `data-folder.txt` that already existed keeps the permissions its owner gave it, and a data folder
+   that is a symbolic link is not changed. A custom data folder configured in Settings > Data and
+   storage is recorded in `<default-data>/data-folder.txt` (`0600` on POSIX, written atomically),
+   read up to 4096 bytes with `NOFOLLOW_LINKS` (symbolic links, relative paths, and multi-line/NUL
+   values are ignored). Portable mode (`data` beside the packaged executable on Windows/Linux, or
+   `Zoukan-data` beside `Zoukan.app` on macOS) takes precedence over `data-folder.txt` and keeps
+   the database, settings, extensions, and caches inside that folder; encryption keys stay in the OS
+   secret store (Windows Credential Manager or macOS Keychain). On macOS the log, crash and reports
+   folders, the caches (Coil's image cache, the chapter cache, FFmpeg's natives and the Android
+   layer's cache folder) and the app's temporary folder take a `.noindex` name (`logs.noindex`,
+   `crashes.noindex`, `reports.noindex`, `cache/images.noindex`, `cache/archives.noindex`,
+   `cache/tmp.noindex`, `cache/javacpp.noindex`, `android/android-compat/appdata/cache.noindex`), so
+   Spotlight does not index them, and carry Time Machine's exclusion (as `tmutil addexclusion` sets
+   it), as does `updates/`, which is created at start so the first downloaded installer is already
+   excluded. One of these folders that is a symbolic link is skipped (noted in the log), so the
+   folder it points to is never created or excluded, and every extended-attribute call uses
+   `XATTR_NOFOLLOW`, so it acts on the path itself and never on a link's target. A profile with the
+   old names has them renamed at start; if a rename fails, the old folder is used for that run. Code:
+   `desktop/.../DataFolderPrivacy.kt`, `desktop/.../DataFolderLocation.kt`, `ZoukanDirs`.
 
    **Storage folder (macOS).** By default the storage folder's `downloads`, `local` and
    `autobackup` folders carry Time Machine's exclusion, with a setting in Settings > Data and
@@ -422,8 +428,9 @@ Residual risk:
    so a roaming setup does not copy it; an older version's profile in the roaming data folder is
    moved there at start (renamed, or copied and then deleted), and stays in the roaming folder for
    a run in which it cannot move. When an older version was run again after the move and both
-   folders exist, the one used more recently is kept and the other deleted. With a chosen data
-   folder (`zoukan.dataDir`) the profile stays inside that folder and goes wherever it is copied.
+   folders exist, the one used more recently is kept and the other deleted. With a chosen or
+   portable data folder (`zoukan.dataDir`, `data-folder.txt`, or portable mode) the profile stays
+   inside that folder and goes wherever it is copied.
 7. **Some files stay plain.** A page set as a cover goes from memory straight to where the cover
    is kept, never through a temporary file: encrypted with the file key for a library entry, and
    for a local entry the user's own plain file in the storage folder, or `cover.cbi`, encrypted

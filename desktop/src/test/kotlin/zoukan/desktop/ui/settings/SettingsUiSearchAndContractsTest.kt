@@ -66,8 +66,11 @@ import zoukan.desktop.app.DesktopPreferences
 import zoukan.desktop.compat.localized
 import zoukan.desktop.testkit.TestPreferenceStore
 import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.data_folder
 import zoukan.i18n.desktop.lock_on_these_days
+import zoukan.i18n.desktop.open_the_data_folder
 import zoukan.i18n.desktop.other_browser
+import zoukan.i18n.desktop.portable_mode
 import zoukan.i18n.desktop.sync_service
 import zoukan.i18n.desktop.use_japanese_titles
 import java.io.File
@@ -776,6 +779,18 @@ class SettingsSearchCoverageTest {
 
         val lockDays = SettingsSearch.search(localized(DMR.strings.lock_on_these_days), index)
         lockDays.map { it.category } shouldContain SettingsCategory.Security
+
+        val portable = SettingsSearch.search("portable", index)
+        portable.map { it.category } shouldContain SettingsCategory.Data
+        portable.map { it.itemKey } shouldContain "data-folder"
+
+        val dataFolder = SettingsSearch.search(localized(DMR.strings.data_folder), index)
+        dataFolder.map { it.category } shouldContain SettingsCategory.Data
+        dataFolder.map { it.itemKey } shouldContain "data-folder"
+
+        val openDataFolder = SettingsSearch.search(localized(DMR.strings.open_the_data_folder), index)
+        openDataFolder.map { it.category } shouldContain SettingsCategory.Data
+        openDataFolder.map { it.itemKey } shouldContain "data-open-folder"
     }
 }
 

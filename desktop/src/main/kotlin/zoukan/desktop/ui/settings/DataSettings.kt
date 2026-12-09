@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -71,6 +72,7 @@ import tachiyomi.i18n.pref_restore_backup
 import tachiyomi.i18n.pref_storage_location
 import tachiyomi.i18n.pref_storage_location_info
 import tachiyomi.i18n.pref_storage_usage
+import tachiyomi.i18n.requires_app_restart
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.i18n.sy.update_1hour
 import tachiyomi.i18n.title
@@ -83,6 +85,8 @@ import tachiyomi.i18n.update_weekly
 import tachiyomi.i18n.used_cache
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import zoukan.desktop.DataFolderLocation
+import zoukan.desktop.DataFolderSource
 import zoukan.desktop.Platform
 import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.app.FileRequest
@@ -103,12 +107,26 @@ import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.backs_up_the_library_categories_history
 import zoukan.i18n.desktop.backup_info
 import zoukan.i18n.desktop.cache_cleared_files_deleted
+import zoukan.i18n.desktop.choose_the_data_folder
 import zoukan.i18n.desktop.clear_cover_cache
+import zoukan.i18n.desktop.could_not_change_data_folder
 import zoukan.i18n.desktop.could_not_export_the_library
 import zoukan.i18n.desktop.could_not_leave_storage_folder_out_of_time_machine
 import zoukan.i18n.desktop.cover_cache_cleared
 import zoukan.i18n.desktop.covers_download_again_when_shown
 import zoukan.i18n.desktop.data_folder
+import zoukan.i18n.desktop.data_folder_change_warning
+import zoukan.i18n.desktop.data_folder_has_database
+import zoukan.i18n.desktop.data_folder_info
+import zoukan.i18n.desktop.data_folder_inside_current
+import zoukan.i18n.desktop.data_folder_is_synced
+import zoukan.i18n.desktop.data_folder_may_be_synced
+import zoukan.i18n.desktop.data_folder_override_note
+import zoukan.i18n.desktop.data_folder_pending
+import zoukan.i18n.desktop.data_folder_pending_portable
+import zoukan.i18n.desktop.data_folder_portable_active
+import zoukan.i18n.desktop.data_folder_portable_note
+import zoukan.i18n.desktop.data_folder_secret_store_note
 import zoukan.i18n.desktop.export_library
 import zoukan.i18n.desktop.install_missing_extensions
 import zoukan.i18n.desktop.install_missing_extensions_summary
@@ -116,6 +134,7 @@ import zoukan.i18n.desktop.leave_storage_folder_out_of_time_machine
 import zoukan.i18n.desktop.leave_storage_folder_out_of_time_machine_summary
 import zoukan.i18n.desktop.open_the_automatic_backup_folder
 import zoukan.i18n.desktop.open_the_backup_folder
+import zoukan.i18n.desktop.open_the_data_folder
 import zoukan.i18n.desktop.open_the_downloads_folder
 import zoukan.i18n.desktop.open_the_local_source_folder
 import zoukan.i18n.desktop.open_the_old_folder
@@ -127,6 +146,7 @@ import zoukan.i18n.desktop.storage_folder_may_be_synced
 import zoukan.i18n.desktop.storage_folder_not_writable
 import zoukan.i18n.desktop.storage_folder_unavailable
 import zoukan.i18n.desktop.the_newest_are_kept_they_are
+import zoukan.i18n.desktop.use_app_folder
 import java.io.File
 
 /**
@@ -238,13 +258,202 @@ fun LazyListScope.dataSettings() {
             }
         })
     }
-    item(key = "data-folder") {
+    item(key = "data-folder") { DataFolderPreference() }
+    item(key = "data-open-folder") {
         val dirs = remember { Injekt.get<ZoukanDirs>() }
-        SettingRow(localized(DMR.strings.data_folder), dirs.root.absolutePath, onClick = { openFolder(dirs.root) })
+        SettingRow(localized(DMR.strings.open_the_data_folder), onClick = { openFolder(dirs.root) })
     }
+    item(key = "data-folder-info") { InfoText(localized(DMR.strings.data_folder_info)) }
 
     settingsGroup(localized(MR.strings.export))
     item(key = "data-export") { ExportLibraryPreference() }
+}
+
+private data class PendingDataFolderChange(
+    val target: File?,
+    val newRoot: File,
+    val hasDatabase: Boolean,
+    val isPortable: Boolean,
+)
+
+/** Configurable data folder location (custom folder or portable mode next to Zoukan). */
+@Composable
+internal fun DataFolderPreference(
+    dirs: ZoukanDirs = remember { Injekt.get() },
+    controller: DataSettingsController = remember(dirs) { DataSettingsController(dirs) },
+) {
+    val window = LocalWindow.current?.window
+    val scope = rememberCoroutineScope()
+    var state by remember(controller) { mutableStateOf<DataFolderState?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<PendingDataFolderChange?>(null) }
+    LaunchedEffect(controller) {
+        state = controller.readDataFolderState()
+    }
+
+    fun applyChange(target: File?, toastRestart: Boolean) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                controller.applyDataFolder(target)
+                    .onSuccess { updated ->
+                        state = updated
+                        if (toastRestart) Toasts.show(localized(MR.strings.requires_app_restart))
+                    }
+                    .onFailure { error ->
+                        Toasts.error(localized(DMR.strings.could_not_change_data_folder), error)
+                    }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun beginCheck(target: File?, newRoot: File) {
+        val snapshot = state ?: return
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                when (val result = controller.prepareDataFolderChange(target, newRoot, snapshot)) {
+                    DataFolderCheckResult.Unchanged -> Unit
+                    DataFolderCheckResult.RevertPending -> {
+                        controller.applyDataFolder(target)
+                            .onSuccess { updated -> state = updated }
+                            .onFailure { error ->
+                                Toasts.error(localized(DMR.strings.could_not_change_data_folder), error)
+                            }
+                    }
+                    is DataFolderCheckResult.Confirm -> {
+                        pending = PendingDataFolderChange(
+                            target = result.target,
+                            newRoot = result.newRoot,
+                            hasDatabase = result.hasDatabase,
+                            isPortable = result.isPortable,
+                        )
+                    }
+                    DataFolderCheckResult.NotWritable ->
+                        Toasts.show(localized(DMR.strings.storage_folder_not_writable, newRoot.path))
+                    DataFolderCheckResult.InsideCurrent ->
+                        Toasts.show(localized(DMR.strings.data_folder_inside_current))
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    val current = state
+    val subtitle = remember(dirs, current) {
+        val note = when {
+            current == null -> null
+            current.source == DataFolderSource.OVERRIDE -> localized(DMR.strings.data_folder_override_note)
+            current.source == DataFolderSource.PORTABLE -> localized(DMR.strings.data_folder_portable_active)
+            current.hasPendingChange && current.nextSource == DataFolderSource.PORTABLE ->
+                localized(DMR.strings.data_folder_pending_portable, current.nextRoot.path)
+            current.hasPendingChange ->
+                localized(DMR.strings.data_folder_pending, current.nextRoot.path)
+            else -> null
+        }
+        if (note != null) "${dirs.root.absolutePath}\n$note" else dirs.root.absolutePath
+    }
+    val canChange = current?.canChange == true
+
+    SettingRow(
+        title = localized(DMR.strings.data_folder),
+        subtitle = subtitle,
+        enabled = current?.canChange != false,
+        onClick = if (canChange) {
+            {
+                val snapshot = state
+                if (snapshot != null && !busy) {
+                    chooseFolder(window, snapshot.pickerStart, localized(DMR.strings.choose_the_data_folder))?.let { picked ->
+                        beginCheck(target = picked, newRoot = picked)
+                    }
+                }
+            }
+        } else {
+            null
+        },
+    ) {
+        if (current != null && (current.canUsePortable || current.canReset)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val portableDir = current.portableDir
+                if (current.canUsePortable && portableDir != null) {
+                    TextButton(enabled = !busy, onClick = { beginCheck(target = portableDir, newRoot = portableDir) }) {
+                        Text(localized(DMR.strings.use_app_folder))
+                    }
+                }
+                if (current.canReset) {
+                    TextButton(enabled = !busy, onClick = { beginCheck(target = null, newRoot = current.defaultRoot) }) {
+                        Text(localized(MR.strings.action_reset))
+                    }
+                }
+            }
+        }
+    }
+
+    pending?.let { change ->
+        DataFolderChangeDialog(
+            currentRoot = dirs.root,
+            newRoot = change.newRoot,
+            hasDatabase = change.hasDatabase,
+            isPortable = change.isPortable,
+            cloudSync = remember(change.newRoot) { cloudSyncOf(change.newRoot) },
+            onOpenCurrent = { openFolder(dirs.root) },
+            onConfirm = { applyChange(change.target, toastRestart = true) },
+            onDismiss = { pending = null },
+        )
+    }
+}
+
+/**
+ * Asked before changing the data folder for the next start: nothing in the current folder is moved,
+ * so existing files stay where they are until the user copies them or restores a backup.
+ */
+@Composable
+internal fun DataFolderChangeDialog(
+    currentRoot: File,
+    newRoot: File,
+    hasDatabase: Boolean,
+    isPortable: Boolean = false,
+    cloudSync: StorageLocation.CloudSync? = null,
+    onOpenCurrent: () -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(localized(DMR.strings.data_folder)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(newRoot.path, style = MaterialTheme.typography.bodySmall)
+                Text(localized(DMR.strings.data_folder_change_warning, currentRoot.path))
+                if (isPortable) Text(localized(DMR.strings.data_folder_portable_note))
+                if (hasDatabase) Text(localized(DMR.strings.data_folder_has_database))
+                Text(
+                    localized(DMR.strings.data_folder_secret_store_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                cloudSync?.let { Text(dataCloudSyncMessage(it), color = MaterialTheme.colorScheme.error) }
+                TextButton(onClick = onOpenCurrent) { Text(localized(DMR.strings.open_the_data_folder)) }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onDismiss()
+                onConfirm()
+            }) { Text(localized(MR.strings.action_ok)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) } },
+    )
+}
+
+private fun dataCloudSyncMessage(sync: StorageLocation.CloudSync): String = when (sync) {
+    StorageLocation.CloudSync.SYNCED -> localized(DMR.strings.data_folder_is_synced)
+    StorageLocation.CloudSync.MAYBE_SYNCED -> localized(DMR.strings.data_folder_may_be_synced)
 }
 
 /** Android's "Storage location": the folder for downloads, the local source and automatic backups. */

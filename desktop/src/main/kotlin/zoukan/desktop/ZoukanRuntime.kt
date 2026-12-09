@@ -96,7 +96,8 @@ object ZoukanRuntime {
         // The log file, crash reports and the uncaught exception handler (Phase 7), in the data folder
         CrashReporter.install(requested)
         logcat(LogPriority.INFO) {
-            "Zoukan ${AppVersion.name} on ${Platform.id}, Java ${System.getProperty("java.runtime.version")}, data in ${requested.root}" +
+            val sourceNote = if (requested.source != DataFolderSource.DEFAULT) " (${requested.source.name.lowercase()})" else ""
+            "Zoukan ${AppVersion.name} on ${Platform.id}, Java ${System.getProperty("java.runtime.version")}, data in ${requested.root}$sourceNote" +
                 if (requested.hasLocalRoot) ", caches in ${requested.localRoot}" else ""
         }
         // On Windows the caches move out of the roaming profile (an older version kept them in the

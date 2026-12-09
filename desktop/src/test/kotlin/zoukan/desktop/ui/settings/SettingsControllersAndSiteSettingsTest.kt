@@ -33,6 +33,8 @@ import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.sy.SYMR
 import tachiyomi.i18n.sy.mangadex_push_favorites_to_mangadex
 import tachiyomi.i18n.sy.mangadex_sync_follows_to_library
+import zoukan.desktop.DataFolderLocation
+import zoukan.desktop.DataFolderSource
 import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.browser.blocking.ContentBlockerPreferences
 import zoukan.desktop.compat.localized
@@ -251,6 +253,107 @@ class SettingsControllersTest {
 
         controller.canStartBackupOrRestore(null) shouldBe true
         controller.canStartBackupOrRestore("Backing up...") shouldBe false
+    }
+
+    @Test
+    fun `DataSettingsController reads and updates data folder state across default, configured, portable, and locked modes`() = runBlocking {
+        val defaultRoot = File(temp, "df-default").apply { mkdirs() }
+        val portableDir = File(temp, "df-app/data").apply { parentFile.mkdirs() }
+        val customDir = File(temp, "df-custom")
+
+        val defaultDirs = ZoukanDirs(
+            root = defaultRoot,
+            localRoot = defaultRoot,
+            hidesFromSpotlight = false,
+            isDefaultRoot = true,
+            source = DataFolderSource.DEFAULT,
+            defaultRoot = defaultRoot,
+            portableRoot = portableDir,
+        )
+        val controller = DataSettingsController(defaultDirs, ioDispatcher = Dispatchers.Unconfined)
+
+        val initial = controller.readDataFolderState()
+        initial.source shouldBe DataFolderSource.DEFAULT
+        initial.nextSource shouldBe DataFolderSource.DEFAULT
+        initial.canChange shouldBe true
+        initial.canUsePortable shouldBe true
+        initial.canReset shouldBe false
+        initial.hasPendingChange shouldBe false
+        initial.pickerStart shouldBe defaultRoot
+
+        // Picking current nextRoot is Unchanged; picking inside current is InsideCurrent; file is NotWritable
+        controller.prepareDataFolderChange(defaultRoot, defaultRoot, initial) shouldBe DataFolderCheckResult.Unchanged
+        controller.prepareDataFolderChange(File(defaultRoot, "nested"), File(defaultRoot, "nested"), initial) shouldBe
+            DataFolderCheckResult.InsideCurrent
+        val blockingFile = File(temp, "not-a-dir").apply { writeText("x") }
+        controller.prepareDataFolderChange(blockingFile, blockingFile, initial) shouldBe DataFolderCheckResult.NotWritable
+        controller.prepareDataFolderChange(portableDir, portableDir, initial) shouldBe DataFolderCheckResult.Confirm(
+            target = portableDir,
+            newRoot = portableDir,
+            hasDatabase = false,
+            isPortable = true,
+        )
+
+        // Switch to custom folder (non-existent yet -> pickerStart falls back to currentRoot)
+        val configured = controller.applyDataFolder(customDir).getOrThrow()
+        configured.nextSource shouldBe DataFolderSource.CONFIGURED
+        configured.nextRoot shouldBe customDir.absoluteFile.normalize()
+        configured.hasPendingChange shouldBe true
+        configured.canReset shouldBe true
+        configured.canUsePortable shouldBe true
+        configured.pickerStart shouldBe defaultRoot
+        controller.prepareDataFolderChange(null, defaultRoot, configured) shouldBe DataFolderCheckResult.RevertPending
+
+        // Switch to portable mode
+        val portable = controller.applyDataFolder(portableDir).getOrThrow()
+        portable.nextSource shouldBe DataFolderSource.PORTABLE
+        portable.nextRoot shouldBe portableDir.absoluteFile.normalize()
+        portable.canUsePortable shouldBe false
+        portable.canReset shouldBe true
+        portable.pickerStart shouldBe portableDir
+        controller.prepareDataFolderChange(null, defaultRoot, portable) shouldBe DataFolderCheckResult.RevertPending
+
+        // Reset back to default
+        val reset = controller.applyDataFolder(null).getOrThrow()
+        reset.nextSource shouldBe DataFolderSource.DEFAULT
+        reset.hasPendingChange shouldBe false
+        reset.canReset shouldBe false
+        reset.canUsePortable shouldBe true
+
+        // OVERRIDE and PORTABLE active dirs cannot be changed in-app
+        val overrideDirs = ZoukanDirs(
+            root = customDir,
+            localRoot = customDir,
+            hidesFromSpotlight = false,
+            source = DataFolderSource.OVERRIDE,
+            defaultRoot = defaultRoot,
+            portableRoot = portableDir,
+        )
+        val overrideState = DataSettingsController(overrideDirs, ioDispatcher = Dispatchers.Unconfined).readDataFolderState()
+        overrideState.canChange shouldBe false
+        overrideState.canReset shouldBe false
+        overrideState.canUsePortable shouldBe false
+
+        val portableActiveDirs = ZoukanDirs(
+            root = portableDir,
+            localRoot = portableDir,
+            hidesFromSpotlight = false,
+            source = DataFolderSource.PORTABLE,
+            defaultRoot = defaultRoot,
+            portableRoot = portableDir,
+        )
+        val portableActiveState = DataSettingsController(portableActiveDirs, ioDispatcher = Dispatchers.Unconfined).readDataFolderState()
+        portableActiveState.canChange shouldBe false
+        portableActiveState.canReset shouldBe false
+        portableActiveState.canUsePortable shouldBe false
+
+        // Write failure propagates as Result.failure
+        val failingController = DataSettingsController(
+            defaultDirs,
+            ioDispatcher = Dispatchers.Unconfined,
+            applyDataFolderAction = { _, _, _, _ -> throw IllegalStateException("disk full") },
+        )
+        failingController.applyDataFolder(customDir).isFailure shouldBe true
     }
 
     @Test

@@ -274,6 +274,7 @@ import zoukan.i18n.desktop.covers_download_again_when_shown
 import zoukan.i18n.desktop.crash_logs
 import zoukan.i18n.desktop.custom_color
 import zoukan.i18n.desktop.data_folder
+import zoukan.i18n.desktop.data_folder_info
 import zoukan.i18n.desktop.data_sync
 import zoukan.i18n.desktop.disk_space
 import zoukan.i18n.desktop.do_not_add_read_galleries_to
@@ -319,6 +320,7 @@ import zoukan.i18n.desktop.once_a_day_while_zoukan_runs
 import zoukan.i18n.desktop.only_show_related_titles_from_the
 import zoukan.i18n.desktop.open_the_automatic_backup_folder
 import zoukan.i18n.desktop.open_the_backup_folder
+import zoukan.i18n.desktop.open_the_data_folder
 import zoukan.i18n.desktop.open_the_downloads_folder
 import zoukan.i18n.desktop.open_the_local_source_folder
 import zoukan.i18n.desktop.open_the_log_folder
@@ -327,6 +329,7 @@ import zoukan.i18n.desktop.otherwise_only_the_open_tabs
 import zoukan.i18n.desktop.page_preview_rows
 import zoukan.i18n.desktop.page_scaling_paged_modes
 import zoukan.i18n.desktop.password_protect_downloads
+import zoukan.i18n.desktop.portable_mode
 import zoukan.i18n.desktop.press_for_the_readers_shortcuts
 import zoukan.i18n.desktop.put_a_folder_per_entry_here
 import zoukan.i18n.desktop.reading_keeps_no_history_progress_or
@@ -364,6 +367,7 @@ import zoukan.i18n.desktop.update_galleries_now
 import zoukan.i18n.desktop.update_progress_when_marking_as_read
 import zoukan.i18n.desktop.update_the_library_now
 import zoukan.i18n.desktop.uploads_these_settings_to_your_e
+import zoukan.i18n.desktop.use_app_folder
 import zoukan.i18n.desktop.use_japanese_titles
 import zoukan.i18n.desktop.watched_list_by_default
 import zoukan.i18n.desktop.webtoon_side_padding
@@ -1027,7 +1031,15 @@ private fun buildSettingsSearchIndex(
         localized(DMR.strings.covers_download_again_when_shown),
         itemKey = "data-cover-cache",
     )
-    entry(SettingsCategory.Data, storageUsageGroup, localized(DMR.strings.data_folder), itemKey = "data-folder")
+    entry(
+        SettingsCategory.Data,
+        storageUsageGroup,
+        localized(DMR.strings.data_folder),
+        localized(DMR.strings.data_folder_info),
+        keywords = listOf(localized(DMR.strings.use_app_folder), localized(DMR.strings.portable_mode)),
+        itemKey = "data-folder",
+    )
+    entry(SettingsCategory.Data, storageUsageGroup, localized(DMR.strings.open_the_data_folder), itemKey = "data-open-folder")
 
     val exportGroup = localized(MR.strings.export)
     entry(SettingsCategory.Data, exportGroup, localized(MR.strings.library_list), itemKey = "data-export")

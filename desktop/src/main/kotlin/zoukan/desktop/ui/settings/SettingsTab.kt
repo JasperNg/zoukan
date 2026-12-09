@@ -569,8 +569,12 @@ private fun confirmSensitive(count: Int): Boolean? {
 }
 
 /** A folder picker: the native one on macOS, Swing's on Windows (AWT's FileDialog picks only files there). */
-internal fun chooseFolder(window: java.awt.Window?, start: File): File? =
-    SystemEffects.current.pickFolder(window, localized(DMR.strings.choose_the_storage_folder), start)
+internal fun chooseFolder(
+    window: java.awt.Window?,
+    start: File,
+    title: String = localized(DMR.strings.choose_the_storage_folder),
+): File? =
+    SystemEffects.current.pickFolder(window, title, start)
 
 fun openFolder(folder: File) {
     AppScope.launch {

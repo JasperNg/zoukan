@@ -118,20 +118,45 @@ internal object DataFolderPrivacy {
      * Sets [dir] to rwx------ when the file system has POSIX permissions and it is not already.
      * A symbolic link is left alone, so the folder it points to keeps its permissions.
      */
-    fun restrictToOwner(dir: File, note: (String) -> Unit) {
+    fun restrictToOwner(dir: File, note: (String) -> Unit) = restrictPathToOwner(
+        target = dir,
+        expectedKind = { path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) },
+        permissions = setOf(
+            PosixFilePermission.OWNER_READ,
+            PosixFilePermission.OWNER_WRITE,
+            PosixFilePermission.OWNER_EXECUTE,
+        ),
+        note = note,
+    )
+
+    /**
+     * Sets [file] to rw------- when the file system has POSIX permissions and it is not already.
+     * A symbolic link is left alone, so the file it points to keeps its permissions.
+     */
+    fun restrictFileToOwner(file: File, note: (String) -> Unit) = restrictPathToOwner(
+        target = file,
+        expectedKind = { path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) },
+        permissions = setOf(
+            PosixFilePermission.OWNER_READ,
+            PosixFilePermission.OWNER_WRITE,
+        ),
+        note = note,
+    )
+
+    private fun restrictPathToOwner(
+        target: File,
+        expectedKind: (Path) -> Boolean,
+        permissions: Set<PosixFilePermission>,
+        note: (String) -> Unit,
+    ) {
         try {
-            val path = dir.toPath()
-            if (NoFollowDelete.isLink(path)) return
-            if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) return
+            val path = target.toPath()
+            if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS) || NoFollowDelete.isLink(path)) return
+            if (!expectedKind(path)) return
             if ("posix" !in path.fileSystem.supportedFileAttributeViews()) return
-            val ownerOnly = setOf(
-                PosixFilePermission.OWNER_READ,
-                PosixFilePermission.OWNER_WRITE,
-                PosixFilePermission.OWNER_EXECUTE,
-            )
-            if (Files.getPosixFilePermissions(path) != ownerOnly) Files.setPosixFilePermissions(path, ownerOnly)
+            if (Files.getPosixFilePermissions(path) != permissions) Files.setPosixFilePermissions(path, permissions)
         } catch (e: Exception) {
-            note("Could not make ${dir.path} private to the user: $e")
+            note("Could not make ${target.path} private to the user: $e")
         }
     }
 }

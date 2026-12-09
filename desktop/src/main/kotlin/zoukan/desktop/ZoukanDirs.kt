@@ -11,8 +11,11 @@ import java.util.concurrent.ConcurrentHashMap
  * - macOS: `~/Library/Application Support/Zoukan`
  * - Linux (development only): `$XDG_DATA_HOME/zoukan` or `~/.local/share/zoukan`
  *
- * `-Dzoukan.dataDir=<path>` or the `ZOUKAN_DATA_DIR` environment variable overrides it, which the
- * harness and tests use to keep a separate profile.
+ * A custom location can be saved in `data-folder.txt` inside the platform's default folder (via
+ * Settings > Data and storage), or portable mode can be enabled by placing `data` beside the
+ * packaged app (`Zoukan-data` beside `Zoukan.app` on macOS). `-Dzoukan.dataDir=<path>` or the
+ * `ZOUKAN_DATA_DIR` environment variable overrides everything, which the harness and tests use to
+ * keep a separate profile.
  *
  * The harness keeps its own profile elsewhere, see [harness]: `%LOCALAPPDATA%\Zoukan\harness` on Windows.
  *
@@ -45,6 +48,12 @@ class ZoukanDirs internal constructor(
     internal val isDefaultRoot: Boolean = false,
     /** Whether [root] did not exist when this process first resolved it, see [default]. */
     private val rootWasMissing: Boolean = false,
+    /** How [root] was resolved on this start. */
+    internal val source: DataFolderSource = DataFolderSource.DEFAULT,
+    /** The platform's default data folder (where [DataFolderLocation.POINTER_FILE] lives). */
+    internal val defaultRoot: File = root,
+    /** The portable folder beside the packaged app, or `null` when not running packaged. */
+    internal val portableRoot: File? = null,
 ) {
     constructor(root: File, localRoot: File = root) :
         this(root, localRoot, emptySet(), hidesFromSpotlight = Platform.current == Platform.MACOS)
@@ -143,8 +152,17 @@ class ZoukanDirs internal constructor(
 
     /** These folders, with [relative] caches (of [LOCAL_CACHES]) kept in [root]. */
     fun keepingInRoot(relative: Set<String>): ZoukanDirs =
-        ZoukanDirs(root, localRoot, keptInRoot + relative, hidesFromSpotlight, isDefaultRoot, rootWasMissing = rootIsNew)
-            .also { copy -> takeFolderNotes().forEach(copy::recordFolderNote) }
+        ZoukanDirs(
+            root = root,
+            localRoot = localRoot,
+            keptInRoot = keptInRoot + relative,
+            hidesFromSpotlight = hidesFromSpotlight,
+            isDefaultRoot = isDefaultRoot,
+            rootWasMissing = rootIsNew,
+            source = source,
+            defaultRoot = defaultRoot,
+            portableRoot = portableRoot,
+        ).also { copy -> takeFolderNotes().forEach(copy::recordFolderNote) }
 
     private fun local(relative: String) = File(if (relative in keptInRoot) root else localRoot, relative)
 
@@ -161,43 +179,94 @@ class ZoukanDirs internal constructor(
         /** Per absolute path: whether the folder was missing the first time this process looked. */
         private val missingAtFirstLook = ConcurrentHashMap<String, Boolean>()
 
-        /** A root the user chose with the data folder override. */
-        private fun chosen(root: File, hidesFromSpotlight: Boolean = Platform.current == Platform.MACOS): ZoukanDirs {
+        /** A root the user chose with the data folder override, portable mode, or `data-folder.txt`. */
+        private fun chosen(
+            root: File,
+            hidesFromSpotlight: Boolean = Platform.current == Platform.MACOS,
+            source: DataFolderSource = DataFolderSource.OVERRIDE,
+            defaultRoot: File = root,
+            portableRoot: File? = null,
+        ): ZoukanDirs {
             val missing = try {
                 missingAtFirstLook.computeIfAbsent(root.path) { !root.exists() }
             } catch (e: Exception) {
                 false
             }
-            return ZoukanDirs(root, hidesFromSpotlight = hidesFromSpotlight, isDefaultRoot = false, rootWasMissing = missing)
+            return ZoukanDirs(
+                root = root,
+                hidesFromSpotlight = hidesFromSpotlight,
+                isDefaultRoot = false,
+                rootWasMissing = missing,
+                source = source,
+                defaultRoot = defaultRoot,
+                portableRoot = portableRoot,
+            )
         }
 
         fun default(): ZoukanDirs = default(
-            Platform.current,
-            System.getProperty("zoukan.dataDir"),
-            System::getenv,
-            System.getProperty("user.home"),
+            platform = Platform.current,
+            dataDirProperty = System.getProperty("zoukan.dataDir"),
+            env = System::getenv,
+            home = System.getProperty("user.home"),
+            packaged = System.getProperty("zoukan.packaged") == "true",
+            appPath = DataFolderLocation.currentAppPath(),
         )
 
         /**
-         * The data folder for [platform]: [dataDirProperty] (`-Dzoukan.dataDir`) or the
-         * `ZOUKAN_DATA_DIR` variable (a folder the user chose), else the platform's default (Zoukan's
-         * own). Only the default Windows folder gets a [localRoot] of its own; an overridden folder
-         * keeps everything inside it.
+         * The data folder for [platform]:
+         * 1. [dataDirProperty] (`-Dzoukan.dataDir`) or the `ZOUKAN_DATA_DIR` variable
+         * 2. Portable folder beside the packaged app (`data` / `Zoukan-data`) when it exists
+         * 3. Configured folder in `data-folder.txt` inside the platform's default folder
+         * 4. Else the platform's default folder
+         *
+         * Only the default Windows folder gets a [localRoot] of its own; any chosen or portable
+         * folder keeps everything inside it.
          */
-        internal fun default(platform: Platform, dataDirProperty: String?, env: (String) -> String?, home: String): ZoukanDirs {
-            val override = dataDirProperty ?: env("ZOUKAN_DATA_DIR")
+        internal fun default(
+            platform: Platform,
+            dataDirProperty: String?,
+            env: (String) -> String?,
+            home: String,
+            packaged: Boolean = false,
+            appPath: String? = null,
+        ): ZoukanDirs {
             val hides = platform == Platform.MACOS
-            if (!override.isNullOrBlank()) return chosen(File(override).absoluteFile, hides)
-            return when (platform) {
+            val defaultRoot = DataFolderLocation.platformDefaultRoot(platform, env, home)
+            val portableDir = DataFolderLocation.portableFolder(platform, packaged, appPath)
+            val override = dataDirProperty ?: env("ZOUKAN_DATA_DIR")
+            if (!override.isNullOrBlank()) {
+                return chosen(File(override).absoluteFile, hides, DataFolderSource.OVERRIDE, defaultRoot, portableDir)
+            }
+            if (portableDir != null && java.nio.file.Files.isDirectory(portableDir.toPath())) {
+                return chosen(portableDir.absoluteFile.normalize(), hides, DataFolderSource.PORTABLE, defaultRoot, portableDir)
+            }
+            val notes = mutableListOf<String>()
+            val configured = DataFolderLocation.readConfigured(defaultRoot, notes::add)
+            if (configured != null) {
+                return chosen(configured, hides, DataFolderSource.CONFIGURED, defaultRoot, portableDir)
+                    .also { dirs -> notes.forEach(dirs::recordFolderNote) }
+            }
+            val dirs = when (platform) {
                 Platform.WINDOWS -> ZoukanDirs(
-                    root = File(env("APPDATA") ?: "$home\\AppData\\Roaming", "Zoukan"),
+                    root = defaultRoot,
                     localRoot = File(env("LOCALAPPDATA").orEmpty().ifBlank { "$home\\AppData\\Local" }, "Zoukan-local"),
                     hidesFromSpotlight = hides,
                     isDefaultRoot = true,
+                    source = DataFolderSource.DEFAULT,
+                    defaultRoot = defaultRoot,
+                    portableRoot = portableDir,
                 )
-                Platform.MACOS -> ZoukanDirs(File(home, "Library/Application Support/Zoukan"), hidesFromSpotlight = hides, isDefaultRoot = true)
-                Platform.LINUX -> ZoukanDirs(File(env("XDG_DATA_HOME") ?: "$home/.local/share", "zoukan"), hidesFromSpotlight = hides, isDefaultRoot = true)
+                Platform.MACOS, Platform.LINUX -> ZoukanDirs(
+                    root = defaultRoot,
+                    hidesFromSpotlight = hides,
+                    isDefaultRoot = true,
+                    source = DataFolderSource.DEFAULT,
+                    defaultRoot = defaultRoot,
+                    portableRoot = portableDir,
+                )
             }
+            notes.forEach(dirs::recordFolderNote)
+            return dirs
         }
 
         /**

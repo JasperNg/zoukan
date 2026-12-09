@@ -210,11 +210,19 @@ versions kept the profile in `<data>/harness`. That folder is no longer used; it
 
 `-Pzoukan.dataDir=<path>` (Gradle), `-Dzoukan.dataDir=<path>` (JVM) or `ZOUKAN_DATA_DIR` overrides it.
 
+In packaged builds, **Settings > Data and storage > Data folder** lets you choose a custom data
+folder (saved in `<default>/data-folder.txt`) or enable **portable mode** (**Use app folder**):
+creating a `data` folder beside the app on Windows/Linux (`Zoukan-data` beside `Zoukan.app` on
+macOS) makes Zoukan use that folder automatically without writing to the default app-data folder.
+Changes take effect after restarting Zoukan; existing files are not moved automatically, and
+encryption keys remain in the OS secret store (so moving between computers still requires a
+`.tachibk` backup).
+
 The caches that only make sense on one computer (Chromium's natives and profile, the image cache,
 FFmpeg's natives and the chapter cache) live in `<cache>`. That is `%LOCALAPPDATA%\Zoukan-local`
 for the default Windows data folder, so a roaming profile does not carry them (an older version's
-folders are moved there at start), and the data folder itself everywhere else, an overridden one
-included.
+folders are moved there at start), and the data folder itself everywhere else, a chosen or portable
+one included.
 
 ## Backups
 

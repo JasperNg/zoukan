@@ -1013,4 +1013,21 @@
     <!-- Tray notification when background work stopped because the app ran out of memory -->
     <string name="background_work_stopped">Background work stopped</string>
     <string name="background_work_stopped_text">Zoukan ran out of memory. Automatic backups, sync and library updates are paused until you restart Zoukan.</string>
+    <string name="choose_the_data_folder">Choose the data folder</string>
+    <string name="open_the_data_folder">Open the data folder</string>
+    <string name="use_app_folder">Use app folder</string>
+    <string name="portable_mode">Portable mode</string>
+    <string name="data_folder_info">Holds the database, extensions, settings, backups and logs. Changes take effect after you restart Zoukan.</string>
+    <string name="data_folder_override_note">Set by -Dzoukan.dataDir or ZOUKAN_DATA_DIR.</string>
+    <string name="data_folder_portable_active">Portable mode (next to Zoukan). Move or remove this folder while Zoukan is closed to use another location.</string>
+    <string name="data_folder_pending">Next start: %1$s. Restart Zoukan to switch.</string>
+    <string name="data_folder_pending_portable">Next start: %1$s (portable mode). Restart Zoukan to switch.</string>
+    <string name="data_folder_change_warning">Takes effect after you restart Zoukan. Files already in %1$s stay there; Zoukan does not move them. Quit Zoukan and copy them over, or restore a backup after restarting.</string>
+    <string name="data_folder_portable_note">Uses a portable folder next to Zoukan so the database, settings, extensions and caches stay together.</string>
+    <string name="data_folder_has_database">This folder already has a Zoukan database. Zoukan will open it on the next start.</string>
+    <string name="data_folder_secret_store_note">Encryption keys stay in the system secret store, so moving the data folder to another computer needs a backup (.tachibk).</string>
+    <string name="data_folder_inside_current">Pick a folder outside the current data folder.</string>
+    <string name="could_not_change_data_folder">Could not change the data folder</string>
+    <string name="data_folder_is_synced">This folder is synced to the cloud (iCloud Drive or another service). Syncing a live database, settings and logs can corrupt them or upload private data.</string>
+    <string name="data_folder_may_be_synced">This folder is in Desktop or Documents, which iCloud syncs when \"Desktop &amp; Documents Folders\" is on. Syncing a live database, settings and logs can corrupt them or upload private data.</string>
 </resources>
