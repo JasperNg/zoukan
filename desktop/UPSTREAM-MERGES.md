@@ -1,6 +1,6 @@
 # Merging upstream Komikku
 
-Zoukan's upstream base is Komikku commit `383ffaa81`. To share code with the desktop app, Zoukan
+Zoukan's upstream base is Komikku commit `383ffaa81` (synced through upstream commit `a4e8a62831`). To share code with the desktop app, Zoukan
 moved some upstream files. Git follows most of these moves in a merge, but a file that upstream
 **adds** lands in the old path, and edits to the moved backup code may need porting by hand. Check
 the points below after every upstream merge.
