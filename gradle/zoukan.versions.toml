@@ -66,7 +66,7 @@ sqlite-jdbc-crypt = "io.github.willena:sqlite-jdbc:3.53.4.0"
 sqldelight-jvm-driver = { module = "app.cash.sqldelight:sqlite-driver" }
 
 # CBZ downloads, including password-protected (AES) ones, and the local source's archives
-zip4j = "net.lingala.zip4j:zip4j:2.11.5"
+zip4j = "net.lingala.zip4j:zip4j:2.11.6"
 # The local source's RAR (v4), 7z and TAR chapters; xz has the LZMA decoders 7z needs
 commons-compress = "org.apache.commons:commons-compress:1.28.0"
 xz = "org.tukaani:xz:1.12"
