@@ -5,3 +5,6 @@
 -keep,allowoptimization class eu.kanade.tachiyomi.util.JsoupExtensionsKt { public protected *; }
 
 -keep class exh.metadata.** { public protected *; }
+-keep class eu.kanade.tachiyomi.source.PagePreviewSource { public protected *; }
+-keep class eu.kanade.tachiyomi.source.PagePreviewPage { public protected *; }
+-keep class eu.kanade.tachiyomi.source.PagePreviewInfo { public protected *; }

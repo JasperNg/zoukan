@@ -210,7 +210,7 @@ class FixtureKomga(private val server: FixtureServer) : AutoCloseable {
     }
 
     companion object {
-        /** The name the app's Komga tracker accepts (getAcceptedSources in track/komga/Komga.kt). */
+        /** The source ID the app's Komga tracker accepts (getAcceptedSources in track/komga/Komga.kt). */
         const val SOURCE_CLASS = "eu.kanade.tachiyomi.extension.all.komga.Komga"
 
         private const val COVER = "cover-1.png"

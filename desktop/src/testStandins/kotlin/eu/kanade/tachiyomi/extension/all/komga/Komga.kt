@@ -20,8 +20,8 @@ import okhttp3.Request
 import okhttp3.Response
 
 /**
- * A stand-in for the Komga extension (named like it, which is what the app's Komga tracker
- * accepts), over `zoukan.desktop.e2e.FixtureKomga`, for the tracking journeys.
+ * A stand-in for the Komga extension (using an accepted Komga source ID so the app's Komga tracker
+ * accepts it), over `zoukan.desktop.e2e.FixtureKomga`, for the tracking journeys.
  *
  * As the real extension's, its manga URLs are absolute series API URLs
  * (`<baseUrl>/api/v1/series/<id>`): the tracker binds by reading that URL as it is. Chapters are
@@ -36,6 +36,7 @@ class Komga(
     private val httpClient: OkHttpClient? = null,
 ) : HttpSource() {
 
+    override val id: Long = exh.source.KOMGA_IDS.first()
     override val name = "Komga (fixture)"
     override val lang = "all"
     override val supportsLatest = false

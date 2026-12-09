@@ -11,11 +11,15 @@ import eu.kanade.tachiyomi.source.online.english.EightMuses
 import exh.source.DelegatedHttpSource
 import exh.source.EHENTAI_EXT_SOURCES
 import exh.source.EH_SOURCE_ID
+import exh.source.EIGHTMUSES_IDS
 import exh.source.EXH_SOURCE_ID
 import exh.source.EnhancedHttpSource
 import exh.source.ExhPreferences
+import exh.source.LANRARAGI_IDS
 import exh.source.LIBRARY_UPDATE_EXCLUDED_SOURCES
-import exh.source.PURURIN_SOURCE_ID
+import exh.source.MANGADEX_IDS
+import exh.source.NHENTAI_IDS
+import exh.source.PURURIN_IDS
 import exh.source.lanraragiSourceIds
 import exh.source.mangaDexSourceIds
 import exh.source.metadataDelegatedSourceIds
@@ -39,14 +43,14 @@ class DelegatedSources(
     // ZOUKAN <--
 ) {
 
-    private data class Delegate(val className: String, val newClass: KClass<out DelegatedHttpSource>)
+    private data class Delegate(val originalSourceIds: Set<Long>, val newClass: KClass<out DelegatedHttpSource>)
 
     private val delegates = listOf(
-        Delegate("eu.kanade.tachiyomi.extension.all.pururin.Pururin", Pururin::class),
-        Delegate("eu.kanade.tachiyomi.extension.all.mangadex.MangaDex", MangaDex::class),
-        Delegate("eu.kanade.tachiyomi.extension.en.eightmuses.EightMuses", EightMuses::class),
-        Delegate("eu.kanade.tachiyomi.extension.all.nhentai.NHentai", NHentai::class),
-        Delegate("eu.kanade.tachiyomi.extension.all.lanraragi.LANraragi", Lanraragi::class),
+        Delegate(PURURIN_IDS, Pururin::class),
+        Delegate(MANGADEX_IDS, MangaDex::class),
+        Delegate(EIGHTMUSES_IDS, EightMuses::class),
+        Delegate(NHENTAI_IDS, NHentai::class),
+        Delegate(LANRARAGI_IDS, Lanraragi::class),
     )
 
     /** Source id to the class it is delegated to. */
@@ -59,7 +63,7 @@ class DelegatedSources(
         val blacklist = sourcePreferences?.enableSourceBlacklist()?.get() != false
         if (blacklist && exhPreferences.isHentaiEnabled().get() && source.id in EHENTAI_EXT_SOURCES.keys) return null
         // ZOUKAN <--
-        val delegate = delegates.firstOrNull { it.className == source::class.qualifiedName }
+        val delegate = delegates.firstOrNull { source.id in it.originalSourceIds }
         if (source !is HttpSource || delegate == null) return source
         // ZOUKAN -->
         if (delegateSourcePreferences?.delegateSources()?.get() == false) return source
@@ -78,6 +82,6 @@ class DelegatedSources(
         nHentaiSourceIds = idsOf(NHentai::class)
         mangaDexSourceIds = idsOf(MangaDex::class)
         lanraragiSourceIds = idsOf(Lanraragi::class)
-        LIBRARY_UPDATE_EXCLUDED_SOURCES = listOf(EH_SOURCE_ID, EXH_SOURCE_ID, PURURIN_SOURCE_ID) + nHentaiSourceIds
+        LIBRARY_UPDATE_EXCLUDED_SOURCES = listOf(EH_SOURCE_ID, EXH_SOURCE_ID) + PURURIN_IDS + nHentaiSourceIds
     }
 }

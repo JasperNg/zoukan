@@ -3,7 +3,7 @@ package zoukan.desktop.exh
 import androidx.compose.ui.graphics.Color
 import dev.icerock.moko.resources.StringResource
 import exh.metadata.metadata.base.RaisedTag
-import exh.source.PURURIN_SOURCE_ID
+import exh.source.PURURIN_IDS
 import exh.source.TSUMINO_SOURCE_ID
 import exh.source.eHentaiSourceIds
 import exh.source.lanraragiSourceIds
@@ -52,7 +52,7 @@ object SourceTags {
         val supported = sourceId in eHentaiSourceIds ||
             sourceId in nHentaiSourceIds ||
             sourceId in mangaDexSourceIds ||
-            sourceId == PURURIN_SOURCE_ID ||
+            sourceId in PURURIN_IDS ||
             sourceId == TSUMINO_SOURCE_ID ||
             sourceId in lanraragiSourceIds
         if (!supported) return null
@@ -66,7 +66,7 @@ object SourceTags {
         return when (sourceId) {
             in nHentaiSourceIds -> wrapTagNHentai(ns, name)
             in mangaDexSourceIds -> parsed.name
-            PURURIN_SOURCE_ID -> name
+            in PURURIN_IDS -> name
             TSUMINO_SOURCE_ID -> wrapTagTsumino(ns, name)
             else -> wrapTag(ns, name)
         }
