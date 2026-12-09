@@ -584,6 +584,19 @@ class UpdateInstallFlowTest {
         }
     }
 
+    @Test
+    fun `a failed check does not record lastCheck`() = runBlocking {
+        Updates.lastCheck().set(0L)
+        server.fail(releases.releasesPath, FixtureFailure.Status(500))
+        Updates.checkerForTests = UpdateChecker(releases.client(OkHttpClient()), Injekt.get())
+
+        Updates.check(manual = false)
+
+        Updates.state.value.shouldBeInstanceOf<UpdateStates.State.Result>()
+            .result.shouldBeInstanceOf<UpdateChecker.Result.Failed>()
+        Updates.lastCheck().get() shouldBe 0L
+    }
+
     private class RecordingEffects : SystemEffects {
         val installed = ConcurrentLinkedQueue<File>()
         val other = ConcurrentLinkedQueue<String>()

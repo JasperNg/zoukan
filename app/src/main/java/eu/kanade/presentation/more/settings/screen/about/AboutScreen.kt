@@ -52,6 +52,7 @@ import tachiyomi.i18n.check_for_updates
 import tachiyomi.i18n.help_translate
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.i18n.kmk.whats_coming
+import tachiyomi.i18n.kmk.whats_new_not_found
 import tachiyomi.i18n.licenses
 import tachiyomi.i18n.pref_category_about
 import tachiyomi.i18n.privacy_policy
@@ -353,6 +354,12 @@ class AboutScreen : Screen() {
                     when (val result = withIOContext { updateChecker.getReleaseNotes() }) {
                         is GetApplicationRelease.Result.NewUpdate -> {
                             onAvailableUpdate(result)
+                        }
+
+                        // No usable release at or below the installed version (it is older than every fetched
+                        // release, or the fetched releases have no APK for this build)
+                        is GetApplicationRelease.Result.NoNewUpdate -> {
+                            context.toast(KMR.strings.whats_new_not_found)
                         }
 
                         else -> {}

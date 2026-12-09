@@ -10,6 +10,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
@@ -50,6 +51,8 @@ class LocalSource(
     override val name: String = "Local source"
     override val lang: String = "other"
     override val supportsLatest: Boolean = true
+
+    private val noXmlLock = Any()
 
     override fun toString() = name
 
@@ -133,23 +136,56 @@ class LocalSource(
             val legacyJson = files.firstOrNull { it.extension == "json" }
             val noXml = files.firstOrNull { it.name == ".noxml" }
             when {
-                comicInfo != null -> comicInfo.inputStream().use { ComicInfoXml.read(it) }.copyTo(manga)
-                comicInfoArchive != null -> CbzReader(comicInfoArchive, password).use { reader ->
-                    reader.find(ComicInfoXml.FILE)?.let { reader.open(it).use { s -> ComicInfoXml.read(s) }.copyTo(manga) }
+                comicInfo != null -> {
+                    noXml?.delete()
+                    comicInfo.inputStream().use { ComicInfoXml.read(it) }.copyTo(manga)
+                }
+                comicInfoArchive != null -> {
+                    noXml?.delete()
+                    CbzReader(comicInfoArchive, password).use { reader ->
+                        reader.find(ComicInfoXml.FILE)?.let { reader.open(it).use { s -> ComicInfoXml.read(s) }.copyTo(manga) }
+                    }
                 }
                 legacyJson != null -> readLegacyJson(legacyJson, manga)
-                noXml == null -> {
-                    // Take ComicInfo.xml from the first chapter archive that has one, as Android does
-                    val fromChapter = files.filter { it.isFile && it.extension.lowercase() in CHAPTER_ARCHIVES }
+                noXml == null || noXml.length() > 0L -> {
+                    // Take ComicInfo.xml from the first chapter archive that has one, skipping any
+                    // already checked when .noxml lists only unreadable archives.
+                    val unread = noXml?.let { marker ->
+                        try {
+                            marker.bufferedReader().use { it.readLines() }.filter { it.isNotEmpty() }.toSet()
+                        } catch (e: Throwable) {
+                            e.rethrowIfFatal()
+                            logcat(LogPriority.WARN, e) { "Couldn't read ${marker.name}, checking every archive" }
+                            null
+                        }
+                    }
+                    val archives = files
+                        .filter { it.isFile && it.extension.lowercase() in CHAPTER_ARCHIVES }
+                        .filter { unread == null || it.name in unread }
                         .sortedWith(compareBy(FileNames.naturalOrder) { it.name })
-                        .firstNotNullOfOrNull { archive -> runCatching { comicInfoOf(archive) }.getOrNull() }
+                    val unreadable = mutableListOf<String>()
+                    var fromChapter: ComicInfoXml? = null
+                    for (archive in archives) {
+                        fromChapter = try {
+                            comicInfoOf(archive)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            e.rethrowIfFatal()
+                            logcat(LogPriority.WARN, e) { "Failed to read ComicInfo from ${archive.name}" }
+                            unreadable += archive.name
+                            null
+                        }
+                        if (fromChapter != null) break
+                    }
                     if (fromChapter != null) {
                         // Only the series' fields, not the chapter's
                         val series = ComicInfoXml(fromChapter.values - setOf("Title", "Number", "Translator", "PaddingTachiyomiSY"))
-                        File(dir, ComicInfoXml.FILE).writeText(series.write())
+                        writeComicInfoSafely(File(dir, ComicInfoXml.FILE), series.write())
+                        noXml?.delete()
                         series.copyTo(manga)
                     } else {
-                        File(dir, ".noxml").createNewFile()
+                        writeNoXmlFile(dir, unreadable)
                     }
                 }
             }
@@ -158,6 +194,38 @@ class LocalSource(
             logcat(LogPriority.ERROR, e) { "Reading the details of a local entry failed" }
         }
         return manga
+    }
+
+    private fun writeComicInfoSafely(file: File, content: String) {
+        try {
+            file.writeText(content)
+        } catch (e: Throwable) {
+            if (!file.delete() && file.exists()) {
+                logcat(LogPriority.WARN) { "Couldn't delete partly written ${file.name}" }
+            }
+            throw e
+        }
+    }
+
+    private fun writeNoXmlFile(dir: File, unreadable: List<String>) {
+        synchronized(noXmlLock) {
+            val file = File(dir, ".noxml")
+            if (file.exists() && !file.delete()) {
+                logcat(LogPriority.WARN) { "Couldn't replace ${file.name}" }
+                return
+            }
+            if (!file.createNewFile()) return
+            if (unreadable.isNotEmpty()) {
+                try {
+                    file.writeText(unreadable.joinToString("\n"))
+                } catch (e: Throwable) {
+                    if (!file.delete() && file.exists()) {
+                        logcat(LogPriority.WARN) { "Couldn't delete partly written ${file.name}" }
+                    }
+                    throw e
+                }
+            }
+        }
     }
 
     private fun readLegacyJson(file: File, manga: SManga) {

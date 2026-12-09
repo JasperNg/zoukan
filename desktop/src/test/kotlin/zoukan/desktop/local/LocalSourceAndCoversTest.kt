@@ -83,6 +83,44 @@ class LocalSourceTest {
         source.getPageList(chapters[0]).size shouldBe 10
         LocalFormat.open(source.chapterFile(chapters[1].url)).use { it.pageCount shouldBe 3 }
     }
+
+    @Test
+    fun `corrupt archives are listed in noxml, retried later, and cleaned up once ComicInfo is found`() = runBlocking<Unit> {
+        val local = File(temp, "local")
+        val entryDir = File(local, "Series").apply { mkdirs() }
+        val broken = File(entryDir, "Chapter 1.cbz").apply { writeText("not a valid zip") }
+        val source = LocalSource(folder = { local })
+        val manga = SManga.create().apply {
+            url = "Series"
+            title = "Series"
+        }
+
+        // First scan: broken archive fails, so .noxml records its name for retry
+        source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
+        val noXml = File(entryDir, ".noxml")
+        noXml.exists() shouldBe true
+        noXml.readLines() shouldContainExactly listOf("Chapter 1.cbz")
+
+        // Second scan with a newly added healthy archive only inspects unreadable ones listed in .noxml
+        CbzWriter(File(entryDir, "Chapter 2.cbz")).use { w ->
+            w.write("1.png", testPng())
+            w.write(ComicInfoXml.FILE, ComicInfoXml(mapOf("Series" to "From Ch2")).write().toByteArray())
+        }
+        val second = source.getMangaUpdate(manga.apply { title = "Series" }, emptyList(), fetchDetails = true, fetchChapters = false)
+        // Chapter 2 wasn't in .noxml, so only Chapter 1 (still corrupt) is retried
+        second.manga.title shouldBe "Series"
+        noXml.readLines() shouldContainExactly listOf("Chapter 1.cbz")
+
+        // Fixing Chapter 1 allows the next scan to pick up ComicInfo.xml and remove .noxml
+        CbzWriter(broken).use { w ->
+            w.write("1.png", testPng())
+            w.write(ComicInfoXml.FILE, ComicInfoXml(mapOf("Series" to "Fixed Series")).write().toByteArray())
+        }
+        val fixed = source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
+        fixed.manga.title shouldBe "Fixed Series"
+        noXml.exists() shouldBe false
+        File(entryDir, ComicInfoXml.FILE).exists() shouldBe true
+    }
 }
 
 /**

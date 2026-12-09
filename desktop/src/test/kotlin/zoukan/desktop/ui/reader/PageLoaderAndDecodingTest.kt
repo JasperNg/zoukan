@@ -295,6 +295,39 @@ class PageLoaderAndDecodingTest {
         }
 
         @Test
+        fun `retry clears cached page bytes and fetches from source again`() = runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val fetches = AtomicInteger(0)
+            val chapterPages = pages(1)
+            chapterPages[0].bytes = byteArrayOf(99)
+            chapterPages[0].setState(ReaderPage.State.Error("decode failed"))
+            val loader = PageLoader(
+                scope = this,
+                appScope = this,
+                readerThreads = 1,
+                preloadSize = { 1 },
+                instantRetry = { false },
+                cropBorders = { false },
+                ioDispatcher = dispatcher,
+                mainDispatcher = dispatcher,
+                fetchOnlinePage = { _, _ ->
+                    fetches.incrementAndGet()
+                    byteArrayOf(42)
+                },
+                decodeImage = { _, _, _ -> PageImage(100, 150, emptyList()) },
+                errorMessage = { it.message ?: "error" },
+            )
+            loader.attachChapter(chapterPages, stubSource(), aggressivePrefetch = false)
+
+            loader.loadPage(0, retry = true)
+            advanceUntilIdle()
+
+            fetches.get() shouldBe 1
+            chapterPages[0].bytes shouldBe byteArrayOf(42)
+            chapterPages[0].state.value.shouldBeInstanceOf<ReaderPage.State.Ready>()
+        }
+
+        @Test
         fun `boostPage cancels other in-flight pages and prioritizes currentPage`() = runBlocking<Unit> {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
             val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

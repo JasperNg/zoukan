@@ -228,6 +228,7 @@ internal class PageLoader(
         val localFormat = format
         val httpSource = source as? HttpSource
         if (localFormat == null && httpSource == null) return
+        if (retry) page.bytes = null
         page.setState(ReaderPage.State.Loading)
         // Started once it owns the page, so even a load that ends at once finds itself the owner
         val job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {

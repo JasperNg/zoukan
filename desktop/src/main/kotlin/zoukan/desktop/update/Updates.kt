@@ -160,18 +160,23 @@ object Updates {
         if (job?.isActive == true || Platform.current == Platform.LINUX) return
         job = scope.launch {
             delay(30.seconds)
+            if (autoCheck().get()) {
+                check(manual = false)
+            }
             while (isActive) {
+                delay(30.minutes)
                 if (autoCheck().get() && System.currentTimeMillis() - lastCheck().get() >= CHECK_EVERY.inWholeMilliseconds) {
                     check(manual = false)
                 }
-                delay(30.minutes)
             }
         }
     }
 
     suspend fun check(manual: Boolean = true) {
         val result = states.check(manual) ?: return
-        lastCheck().set(System.currentTimeMillis())
+        if (result !is UpdateChecker.Result.Failed) {
+            lastCheck().set(System.currentTimeMillis())
+        }
         when (result) {
             is UpdateChecker.Result.Available -> {
                 val version = result.release.version.toString()
