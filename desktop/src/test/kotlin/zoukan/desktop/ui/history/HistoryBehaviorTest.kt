@@ -173,6 +173,7 @@ class HistoryBehaviorTest {
                 getMergedChaptersByMangaId = mockk<GetMergedChaptersByMangaId>(relaxed = true),
                 getManga = getManga,
                 historyRepository = historyRepo,
+                getChapter = GetChapter(chapterRepo),
             ),
         )
         Injekt.addSingleton(GetChapter(chapterRepo))

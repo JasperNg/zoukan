@@ -1,5 +1,6 @@
 package zoukan.extension
 
+import eu.kanade.tachiyomi.extension.model.AvailableExtensionVersionComparator
 import eu.kanade.tachiyomi.extension.model.Extension
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -333,8 +334,8 @@ class DesktopExtensionManager(
          */
         fun chooseOffer(offers: List<Extension.Available>, installedSigner: String?): Extension.Available? {
             if (installedSigner == null) return offers.firstOrNull()
-            return offers.firstOrNull { it.store.signingKey == installedSigner }
-                ?: offers.firstOrNull { it.store.signingKey == NO_SIGNING_KEY }
+            return offers.filter { it.store.signingKey == installedSigner }.maxWithOrNull(AvailableExtensionVersionComparator)
+                ?: offers.filter { it.store.signingKey == NO_SIGNING_KEY }.maxWithOrNull(AvailableExtensionVersionComparator)
         }
     }
 }

@@ -66,6 +66,7 @@ kotlin {
         getByName("desktopTest") {
             kotlin.srcDir("src/androidHostTest/kotlin")
             dependencies {
+                implementation(projects.androidCompat)
                 implementation(libs.bundles.test)
                 implementation(kotlinx.coroutines.test)
                 runtimeOnly(libs.junit.platform.launcher)

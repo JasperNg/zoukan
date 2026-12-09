@@ -200,7 +200,7 @@ class DesktopDomainModule : InjektModule {
         addFactory { ShouldUpdateDbChapter() }
         addFactory { GetMergedReferencesById(get()) }
         addFactory { GetMergedChaptersByMangaId(get(), get()) }
-        addFactory { GetNextChapters(get(), get(), get(), get()) }
+        addFactory { GetNextChapters(get(), get(), get(), get(), get()) }
         addFactory { UpsertHistory(get()) }
         addFactory { RemoveHistory(get()) }
         addSingletonFactory<UpdatesRepository> { UpdatesRepositoryImpl(get()) }

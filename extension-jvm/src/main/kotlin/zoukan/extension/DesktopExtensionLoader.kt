@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
 import logcat.LogPriority
 import mihon.domain.extension.model.ExtensionStore
+import mihon.domain.extension.model.label
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
@@ -212,8 +213,7 @@ class DesktopExtensionLoader(
             )
         }
         val libVersion = manifest.validate()
-        val storeName = stores.firstOrNull { store -> signatures.all { it == store.signingKey } }
-            ?.let { store -> store.badgeLabel.takeIf(String::isNotBlank) ?: store.name }
+        val storeName = stores.firstOrNull { store -> signatures.all { it == store.signingKey } }?.label
 
         if (!trust.isTrusted(manifest.packageName, manifest.versionCode, signatures, stores)) {
             logcat(LogPriority.WARN) { "Extension ${manifest.packageName} isn't trusted" }

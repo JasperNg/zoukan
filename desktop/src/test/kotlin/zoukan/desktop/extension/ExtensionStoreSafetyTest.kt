@@ -17,6 +17,7 @@ import mihon.data.extension.service.InsecureExtensionStoreException
 import mihon.data.extension.service.requireSecureStoreUrl
 import mihon.domain.extension.interactor.GetExtensionStores
 import mihon.domain.extension.model.ExtensionStore
+import mihon.domain.extension.model.ExtensionStoreChangedException
 import mihon.domain.extension.repository.ExtensionStoreRepository
 import org.junit.jupiter.api.Test
 import zoukan.desktop.backup.DesktopBackups
@@ -250,5 +251,27 @@ class ExtensionStoreIndexV2Test {
         val http = fetch(mapOf("https://store.test/repo.json" to legacyRepo("http://store.test/index.json")), "https://store.test/repo.json")
         http.first.exceptionOrNull().shouldBeInstanceOf<InsecureExtensionStoreException>()
         http.second shouldBe 1
+    }
+
+    @Test
+    fun `getExtensions rejects a v2 index whose signing key changed from the saved store`() {
+        val url = "https://store.test/index.json"
+        val http = FakeHttp { request, _ ->
+            if (request.url.toString() == url) ValidDocuments.storeIndex.toByteArray() else null
+        }
+        val saved = ExtensionStore(
+            indexUrl = url,
+            name = "Store",
+            badgeLabel = "Store",
+            signingKey = "other-key-than-valid-documents",
+            contact = ExtensionStore.Contact("https://store.test", null),
+            isLegacy = false,
+            extensionListUrl = null,
+        )
+
+        val result = runBlocking { withTimeout(5_000) { service(http).getExtensions(saved) } }
+
+        val err = result.exceptionOrNull().shouldBeInstanceOf<ExtensionStoreChangedException>()
+        err.changed.store shouldBe saved
     }
 }
