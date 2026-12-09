@@ -28,6 +28,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainCoroutineDispatcher
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
@@ -86,7 +88,9 @@ import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import javax.imageio.ImageIO
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Tests for reader persistence and lifecycle: [ProgressWriter] ordering, closing progress capture,
@@ -355,16 +359,32 @@ class ReaderProgressAndLifecycleTest {
             }
             val folder = chapterFolder(PAGES)
             val screen = TestScreen("reader-eager-init-test-${UUID.randomUUID()}")
-            // Keep Dispatchers.Main on Unconfined until tearDown drains the model,
-            // avoiding concurrent TestMainDispatcher writes while init's IO work resumes on Main.
-            Dispatchers.setMain(Dispatchers.Unconfined)
-            val model = registerReaderModel(screen) { newModel(row, folder, upsertHistory) }
-            withTimeout(10_000) { model.state.first { it.pages.size == PAGES } }
-            withContext(Dispatchers.Main) {
-                model.onPageChanged(PAGES - 1)
-                ScreenModelStore.onDispose(screen)
+            val mainThread = AtomicReference<Thread?>()
+            val executor = Executors.newSingleThreadExecutor { r ->
+                Thread(r, "test-main-immediate").also { mainThread.compareAndSet(null, it) }
             }
-            withTimeout(10_000) { awaitAppWork(app) }
+            val delegate = executor.asCoroutineDispatcher()
+            val immediateMain = object : MainCoroutineDispatcher() {
+                override val immediate: MainCoroutineDispatcher get() = this
+                override fun isDispatchNeeded(context: CoroutineContext): Boolean = Thread.currentThread() !== mainThread.get()
+                override fun dispatch(context: CoroutineContext, block: Runnable) = delegate.dispatch(context, block)
+            }
+            Dispatchers.setMain(immediateMain)
+            try {
+                val model = withContext(Dispatchers.Main) {
+                    registerReaderModel(screen) { newModel(row, folder, upsertHistory) }
+                }
+                withTimeout(10_000) { model.state.first { it.pages.size == PAGES } }
+                withContext(Dispatchers.Main) {
+                    model.onPageChanged(PAGES - 1)
+                    ScreenModelStore.onDispose(screen)
+                }
+                withTimeout(10_000) { awaitAppWork(app) }
+            } finally {
+                drainScopeAndModels(app, models)
+                Dispatchers.setMain(main)
+                executor.shutdown()
+            }
 
             row.read shouldBe true
             row.lastPageRead shouldBe (PAGES - 1).toLong()
