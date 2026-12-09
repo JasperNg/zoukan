@@ -1,6 +1,7 @@
 package zoukan.desktop.track
 
 import android.net.Uri
+import eu.kanade.domain.track.service.TrackPreferences
 import eu.kanade.tachiyomi.data.track.Tracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.data.track.anilist.AnilistApi
@@ -27,7 +28,10 @@ import java.util.concurrent.atomic.AtomicReference
  * Kitsu and MangaUpdates take a user name and password ([loginWithPassword]); Komga, Kavita and
  * Suwayomi are enhanced trackers that sign in through their source.
  */
-class TrackerLogin(private val trackerManager: TrackerManager) {
+class TrackerLogin(
+    private val trackerManager: TrackerManager,
+    private val trackPreferences: TrackPreferences,
+) {
 
     enum class Kind { OAUTH, PASSWORD, ENHANCED }
 
@@ -56,7 +60,7 @@ class TrackerLogin(private val trackerManager: TrackerManager) {
         // MDList signs in to MangaDex, through the MangaDex extension
         trackerManager.mdList.id -> {
             MdUtil.getEnabledMangaDex() ?: error("Install the MangaDex extension first: MDList signs in through it")
-            mangaDexAuthUrl()
+            mangaDexAuthUrl(trackPreferences, trackerManager.mdList)
         }
         else -> null
     }?.toString()
@@ -149,7 +153,10 @@ class TrackerLogin(private val trackerManager: TrackerManager) {
 
     companion object {
         /** The MangaDex sign-in address. */
-        internal fun mangaDexAuthUrl(): String = MdConstants.Login.authUrl(MdUtil.newPkceChallengeCode())
+        internal fun mangaDexAuthUrl(
+            trackPreferences: TrackPreferences,
+            mdList: eu.kanade.tachiyomi.data.track.mdlist.MdList,
+        ): String = MdConstants.Login.authUrl(MdUtil.newLoginCodeVerifier(trackPreferences, mdList))
 
         private const val LOGIN_TIMEOUT_MS = 10 * 60 * 1000L
         private val SCHEMES = setOf("komikku", "mihon", "tachiyomisy")

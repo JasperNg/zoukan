@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.network
 
 import android.content.Context
+import eu.kanade.tachiyomi.network.interceptor.MangaDexUserAgentInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import exh.log.EHLogLevel
@@ -45,7 +46,9 @@ import kotlin.random.Random
             // ZOUKAN: Android's 5 MiB disk cache; in memory on desktop (see networkCache)
             .cache(networkCache(context))
             .addInterceptor(UncaughtExceptionInterceptor())
-            .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
+            // KMK -->
+            .addUserAgentInterceptors(::defaultUserAgentProvider)
+        // KMK <--
         // ZOUKAN -->
         // Before the DNS over HTTPS clients below are built from this builder, so they have it too
         networkEventListener()?.let(builder::eventListener)
@@ -230,6 +233,17 @@ import kotlin.random.Random
     companion object {
         // KMK -->
         private const val MAX_RETRY = 5
+
+        /**
+         * Adds the User-Agent interceptors in the order the shared client needs: [MangaDexUserAgentInterceptor]
+         * first, because MangaDex challenges the default browser User-Agent and [UserAgentInterceptor] only fills
+         * in a User-Agent that is still missing.
+         */
+        internal fun OkHttpClient.Builder.addUserAgentInterceptors(
+            defaultUserAgentProvider: () -> String,
+        ): OkHttpClient.Builder = this
+            .addInterceptor(MangaDexUserAgentInterceptor())
+            .addInterceptor(UserAgentInterceptor(defaultUserAgentProvider))
         // KMK <--
 
         // ZOUKAN -->

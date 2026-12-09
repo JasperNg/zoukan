@@ -40,6 +40,7 @@ import exh.md.service.MangaDexService
 import exh.md.utils.FollowStatus
 import exh.md.utils.MdApi
 import exh.md.utils.MdLang
+import exh.md.utils.MdPreferredTitle
 import exh.md.utils.MdUtil
 import exh.metadata.metadata.MangaDexSearchMetadata
 import exh.source.DelegatedHttpSource
@@ -62,9 +63,9 @@ class MangaDex(delegate: HttpSource, val context: Context) :
     NamespaceSource {
     override val lang: String = delegate.lang
 
-    private val mdLang by lazy {
-        MdLang.fromExt(lang) ?: MdLang.ENGLISH
-    }
+    // KMK -->
+    private val dexLang by lazy { MdLang.dexLang(lang) }
+    // KMK <--
 
     override val matchingHosts: List<String> = listOf("mangadex.org", "www.mangadex.org")
 
@@ -87,15 +88,20 @@ class MangaDex(delegate: HttpSource, val context: Context) :
         .addInterceptor(mdList.interceptor)
         .build()
 
-    private fun dataSaver() = sourcePreferences.getBoolean(getDataSaverPreferenceKey(mdLang.lang), false)
-    private fun usePort443Only() = sourcePreferences.getBoolean(getStandardHttpsPreferenceKey(mdLang.lang), false)
-    private fun blockedGroups() = sourcePreferences.getString(getBlockedGroupsPrefKey(mdLang.lang), "").orEmpty()
-    private fun blockedUploaders() = sourcePreferences.getString(getBlockedUploaderPrefKey(mdLang.lang), "").orEmpty()
-    private fun coverQuality() = sourcePreferences.getString(getCoverQualityPrefKey(mdLang.lang), "").orEmpty()
-    private fun tryUsingFirstVolumeCover() = sourcePreferences.getBoolean(getTryUsingFirstVolumeCoverKey(mdLang.lang), false)
-    private fun altTitlesInDesc() = sourcePreferences.getBoolean(getAltTitlesInDescKey(mdLang.lang), false)
-    private fun finalChapterInDesc() = sourcePreferences.getBoolean(getFinalChapterInDescPrefKey(mdLang.lang), false)
-    private fun preferExtensionLangTitle() = sourcePreferences.getBoolean(getPreferExtensionLangTitlePrefKey(mdLang.extLang), true)
+    private fun dataSaver() = sourcePreferences.getBoolean(getDataSaverPreferenceKey(dexLang), false)
+    private fun usePort443Only() = sourcePreferences.getBoolean(getStandardHttpsPreferenceKey(dexLang), false)
+    private fun blockedGroups() = sourcePreferences.getString(getBlockedGroupsPrefKey(dexLang), "").orEmpty()
+    private fun blockedUploaders() = sourcePreferences.getString(getBlockedUploaderPrefKey(dexLang), "").orEmpty()
+    private fun coverQuality() = sourcePreferences.getString(getCoverQualityPrefKey(dexLang), "").orEmpty()
+    private fun tryUsingFirstVolumeCover() = sourcePreferences.getBoolean(getTryUsingFirstVolumeCoverKey(dexLang), false)
+    private fun altTitlesInDesc() = sourcePreferences.getBoolean(getAltTitlesInDescKey(dexLang), false)
+    private fun finalChapterInDesc() = sourcePreferences.getBoolean(getFinalChapterInDescPrefKey(dexLang), false)
+
+    // KMK -->
+    private fun includeUnavailable() = sourcePreferences.getBoolean(getIncludeUnavailablePrefKey(dexLang), false)
+
+    private fun preferredTitle(): MdPreferredTitle = getPreferredTitle(sourcePreferences, dexLang)
+    // KMK <--
 
     private val mangadexService by lazy {
         MangaDexService(client, headers)
@@ -104,13 +110,19 @@ class MangaDex(delegate: HttpSource, val context: Context) :
         MangaDexAuthService(baseHttpClient, headers)
     }
     private val apiMangaParser by lazy {
-        ApiMangaParser(mdLang.lang)
+        ApiMangaParser(dexLang)
     }
     private val followsHandler by lazy {
-        FollowsHandler(mdLang.lang, mangadexAuthService)
+        FollowsHandler(
+            dexLang,
+            mangadexAuthService,
+            // KMK -->
+            ::preferredTitle,
+            // KMK <--
+        )
     }
     private val mangaHandler by lazy {
-        MangaHandler(mdLang.lang, mangadexService, apiMangaParser)
+        MangaHandler(dexLang, mangadexService, apiMangaParser)
     }
     private val mangaPlusHandler by lazy {
         MangaPlusHandler(networkClient)
@@ -176,7 +188,7 @@ class MangaDex(delegate: HttpSource, val context: Context) :
             tryUsingFirstVolumeCover(),
             altTitlesInDesc(),
             finalChapterInDesc(),
-            preferExtensionLangTitle(),
+            preferredTitle(),
         )
     }
 
@@ -188,13 +200,20 @@ class MangaDex(delegate: HttpSource, val context: Context) :
             tryUsingFirstVolumeCover(),
             altTitlesInDesc(),
             finalChapterInDesc(),
-            preferExtensionLangTitle(),
+            preferredTitle(),
         )
     }
 
     @Deprecated("Use the combined suspend API instead", replaceWith = ReplaceWith("getMangaUpdate"))
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> {
-        return mangaHandler.fetchChapterListObservable(manga, blockedGroups(), blockedUploaders())
+        return mangaHandler.fetchChapterListObservable(
+            manga,
+            blockedGroups(),
+            blockedUploaders(),
+            // KMK -->
+            includeUnavailable(),
+            // KMK <--
+        )
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
@@ -230,7 +249,7 @@ class MangaDex(delegate: HttpSource, val context: Context) :
             coverQuality(),
             altTitlesInDesc(),
             finalChapterInDesc(),
-            preferExtensionLangTitle(),
+            preferredTitle(),
         )
     }
 
@@ -298,7 +317,7 @@ class MangaDex(delegate: HttpSource, val context: Context) :
             tryUsingFirstVolumeCover(),
             altTitlesInDesc(),
             finalChapterInDesc(),
-            preferExtensionLangTitle(),
+            preferredTitle(),
         )
     }
 
@@ -347,5 +366,31 @@ class MangaDex(delegate: HttpSource, val context: Context) :
         fun getPreferExtensionLangTitlePrefKey(dexLang: String): String {
             return "${preferExtensionLangTitlePref}_$dexLang"
         }
+
+        // KMK -->
+        private const val preferredTitlePref = "preferredTitle"
+        fun getPreferredTitlePrefKey(dexLang: String): String {
+            return "${preferredTitlePref}_$dexLang"
+        }
+
+        private const val includeUnavailablePref = "includeUnavailable"
+        fun getIncludeUnavailablePrefKey(dexLang: String): String {
+            return "${includeUnavailablePref}_$dexLang"
+        }
+
+        /**
+         * The extension replaced its switch between the title in its language and the main title with a list that
+         * also has the romanized title. It keeps the switch in step with the list, but the switch can't say romanized,
+         * and an older extension only has the switch.
+         */
+        fun getPreferredTitle(sourcePreferences: SharedPreferences, dexLang: String): MdPreferredTitle {
+            return MdPreferredTitle.fromValue(sourcePreferences.getString(getPreferredTitlePrefKey(dexLang), null))
+                ?: if (sourcePreferences.getBoolean(getPreferExtensionLangTitlePrefKey(dexLang), true)) {
+                    MdPreferredTitle.EXTENSION
+                } else {
+                    MdPreferredTitle.MAIN
+                }
+        }
+        // KMK <--
     }
 }

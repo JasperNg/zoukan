@@ -22,6 +22,7 @@ import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.InsertFlatMetadata
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.interactor.InsertTrack
@@ -79,23 +80,43 @@ class MangaDexSync(
             // follow's writes; the follows already added stay, the rest wait for the next sync
             RestoreGate.unlessRestoring {
                 var dbManga = getManga.await(networkManga.url, mangaDex.id)
+                val remoteThumbnailUrl = networkManga.thumbnail_url?.takeIf { it.isNotEmpty() }
+                var refreshCover = false
                 if (dbManga == null) {
                     dbManga = networkToLocalManga(
                         Manga.create().copy(
                             url = networkManga.url,
                             ogTitle = networkManga.title,
+                            ogThumbnailUrl = remoteThumbnailUrl,
                             source = mangaDex.id,
                             favorite = true,
                             dateAdded = System.currentTimeMillis(),
                         ),
                     )
-                } else if (!dbManga.favorite) {
-                    updateManga.awaitUpdateFavorite(dbManga.id, true)
+                    refreshCover = true
+                } else {
+                    if (!dbManga.favorite) {
+                        updateManga.awaitUpdateFavorite(dbManga.id, true)
+                    }
+                    if (remoteThumbnailUrl != null && dbManga.ogThumbnailUrl.isNullOrBlank()) {
+                        val shownThumbnailUrl = dbManga.thumbnailUrl
+                        val updated = dbManga.copy(ogThumbnailUrl = remoteThumbnailUrl)
+                        val coverChanged = updated.thumbnailUrl != shownThumbnailUrl
+                        updateManga.await(
+                            MangaUpdate(
+                                id = dbManga.id,
+                                thumbnailUrl = remoteThumbnailUrl,
+                                coverLastModified = if (coverChanged) System.currentTimeMillis() else null,
+                            ),
+                        )
+                        dbManga = updated
+                        if (coverChanged) refreshCover = true
+                    }
                 }
                 // The entry stays in the library either way (it is a real follow; the next library
                 // update fetches its chapters), but one whose details or chapters failed to load is
                 // reported, not counted as added. A cancellation is thrown, not returned.
-                val refreshed = updateMangaFromRemote(manga = dbManga, manualFetch = true)
+                val refreshed = updateMangaFromRemote(manga = dbManga, manualFetch = refreshCover)
                 refreshed.exceptionOrNull()?.let { e ->
                     logcat(LogPriority.WARN, e) { "Loading MangaDex follow ${networkManga.title} failed" }
                     failed += networkManga.title

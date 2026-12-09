@@ -105,14 +105,27 @@ class TrackerLoginTest {
 
     @Test
     fun `each MangaDex sign-in uses a new verifier`() {
+        val verifierPreference = tachiyomi.core.common.preference.InMemoryPreferenceStore.InMemoryPreference(
+            "track_pkce_code_verifier_60",
+            null,
+            "",
+        )
+        val prefs = io.mockk.mockk<TrackPreferences> {
+            every { trackPkceCodeVerifier(any()) } returns verifierPreference
+        }
+        val mdList = io.mockk.mockk<eu.kanade.tachiyomi.data.track.mdlist.MdList> {
+            every { id } returns eu.kanade.tachiyomi.data.track.TrackerManager.MDLIST
+        }
         fun challenge(url: String) = TrackerLogin.parseParameters(Uri.parse(url).encodedQuery)["code_challenge"]
-        val first = challenge(TrackerLogin.mangaDexAuthUrl())
-        val second = challenge(TrackerLogin.mangaDexAuthUrl())
+        val first = challenge(TrackerLogin.mangaDexAuthUrl(prefs, mdList))
+        val firstVerifier = verifierPreference.get()
+        val second = challenge(TrackerLogin.mangaDexAuthUrl(prefs, mdList))
+        val secondVerifier = verifierPreference.get()
         second shouldNotBe first
+        secondVerifier shouldNotBe firstVerifier
         // The code exchange sends the verifier of the sign-in that was started last
-        val verifier = MdUtil.getPkceChallengeCode()
         val expected = Base64.getUrlEncoder().withoutPadding()
-            .encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray()))
+            .encodeToString(MessageDigest.getInstance("SHA-256").digest(secondVerifier.toByteArray()))
         second shouldBe expected
     }
 }

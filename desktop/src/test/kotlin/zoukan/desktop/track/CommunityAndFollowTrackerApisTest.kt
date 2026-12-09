@@ -548,7 +548,11 @@ class MangaDexFollowApiTest {
         mdList = MdList(TrackerManager.MDLIST)
         // As MangaDex builds it: its auth client carries MDList's interceptor
         val authClient = http.client.newBuilder().addInterceptor(mdList.interceptor).build()
-        handler = FollowsHandler("en", MangaDexAuthService(authClient, headersOf("User-Agent", "Zoukan test")))
+        handler = FollowsHandler(
+            "en",
+            MangaDexAuthService(authClient, headersOf("User-Agent", "Zoukan test")),
+            { exh.md.utils.MdPreferredTitle.EXTENSION },
+        )
         coEvery { mangaDex.fetchTrackingInfo(any()) } coAnswers { handler.fetchTrackingInfo(firstArg()) }
         coEvery { mangaDex.updateFollowStatus(any(), any()) } coAnswers { handler.updateFollowStatus(firstArg(), secondArg()) }
         coEvery { mangaDex.updateRating(any()) } coAnswers { handler.updateRating(firstArg()) }

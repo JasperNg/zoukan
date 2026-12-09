@@ -243,7 +243,7 @@ class DesktopDomainModule : InjektModule {
         addFactory { RefreshTracks(get(), get(), get(), get()) }
         addFactory { SyncChapterProgressWithTrack(get(), get(), get()) }
         addFactory { TrackChapters(get(), get(), get(), get(), get()) }
-        addSingletonFactory { TrackerLogin(get()) }
+        addSingletonFactory { TrackerLogin(get(), get()) }
 
         // E-Hentai and merged manga (Phase 6): the Android app's sources, see app-shared.txt
         addFactory { UpdateManga(get(), get()) }

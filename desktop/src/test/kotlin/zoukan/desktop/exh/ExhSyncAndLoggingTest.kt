@@ -24,6 +24,7 @@ import okhttp3.OkHttpClient
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
 import tachiyomi.core.common.preference.Preference
+import tachiyomi.domain.manga.interactor.GetCustomMangaInfo
 import tachiyomi.domain.manga.interactor.GetFavorites
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.interactor.InsertFlatMetadata
@@ -32,6 +33,7 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.interactor.InsertTrack
+import uy.kohesive.injekt.api.addSingleton
 import zoukan.desktop.backup.RestoreGate
 
 class MangaDexSyncTest {
@@ -132,6 +134,81 @@ class MangaDexSyncTest {
         coVerify(exactly = 0) { updateManga.awaitUpdateFavorite(any(), any()) }
         coVerify(exactly = 0) { updateMangaFromRemote.invoke(manga = any(), manualFetch = any()) }
         coVerify(exactly = 0) { insertFlatMetadata.await(any<RaisedSearchMetadata>()) }
+    }
+
+    @Test
+    fun `follow sync sets thumbnail on new entries and backfills blank covers on existing entries`() = runBlocking<Unit> {
+        val previousInjekt = uy.kohesive.injekt.Injekt
+        uy.kohesive.injekt.Injekt = uy.kohesive.injekt.api.InjektScope(
+            uy.kohesive.injekt.registry.default.DefaultRegistrar(),
+        ).apply {
+            addSingleton(mockk<GetCustomMangaInfo> { every { this@mockk.get(any()) } returns null })
+        }
+        try {
+            val sync = sync()
+            val remoteNew = SManga.create().apply {
+                url = "/title/1"
+                title = "Follow 1"
+                thumbnail_url = "https://uploads.mangadex.org/covers/new.jpg"
+            }
+            val remoteExisting = SManga.create().apply {
+                url = "/title/2"
+                title = "Follow 2"
+                thumbnail_url = "https://uploads.mangadex.org/covers/existing.jpg"
+            }
+            val meta1 = MangaDexSearchMetadata().apply { followStatus = 1 }
+            val meta2 = MangaDexSearchMetadata().apply { followStatus = 1 }
+            every { mangaDex.id } returns 60L
+            coEvery { mangaDex.fetchAllFollows() } returns listOf(remoteNew to meta1, remoteExisting to meta2)
+            coEvery { getManga.await("/title/1", 60L) } returns null
+            val created = Manga.create().copy(
+                id = 10L,
+                source = 60L,
+                url = "/title/1",
+                ogTitle = "Follow 1",
+                ogThumbnailUrl = remoteNew.thumbnail_url,
+                favorite = true,
+            )
+            coEvery { networkToLocalManga(any<Manga>()) } returns created
+            val existingBlankCover = Manga.create().copy(
+                id = 11L,
+                source = 60L,
+                url = "/title/2",
+                ogTitle = "Follow 2",
+                ogThumbnailUrl = "",
+                favorite = true,
+            )
+            coEvery { getManga.await("/title/2", 60L) } returns existingBlankCover
+            coEvery { updateManga.await(any()) } returns true
+            coEvery {
+                updateMangaFromRemote.invoke(any<Manga>(), any(), any(), any(), any(), any())
+            } returns Result.success(RemoteMangaUpdate(created, emptyList()))
+            coEvery { insertFlatMetadata.await(any<RaisedSearchMetadata>()) } returns Unit
+
+            sync.syncFollows() shouldBe MangaDexSync.FollowSyncResult(added = 2, failed = emptyList())
+
+            coVerify {
+                networkToLocalManga(match<Manga> { it.url == "/title/1" && it.ogThumbnailUrl == remoteNew.thumbnail_url })
+                updateMangaFromRemote.invoke(created, any(), any(), true, any(), any())
+                updateManga.await(
+                    match {
+                        it.id == 11L &&
+                            it.thumbnailUrl == remoteExisting.thumbnail_url &&
+                            it.coverLastModified != null
+                    },
+                )
+                updateMangaFromRemote.invoke(
+                    existingBlankCover.copy(ogThumbnailUrl = remoteExisting.thumbnail_url),
+                    any(),
+                    any(),
+                    true,
+                    any(),
+                    any(),
+                )
+            }
+        } finally {
+            uy.kohesive.injekt.Injekt = previousInjekt
+        }
     }
 }
 

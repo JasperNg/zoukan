@@ -51,6 +51,7 @@ exh/md/**
 !exh/md/MangaDexLoginActivity.kt
 !exh/md/follows/MangaDexFollowsScreen.kt
 !exh/md/follows/MangaDexFollowsScreenModel.kt
+!exh/md/network/MangaDexSessionNotifier.kt
 eu/kanade/tachiyomi/data/track/mdlist/**
 
 # Data saver (Bandwidth Hero, wsrv.nl)
