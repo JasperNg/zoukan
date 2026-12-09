@@ -5,6 +5,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import eu.kanade.tachiyomi.network.AndroidCookieJar
@@ -14,7 +16,6 @@ import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
 import okio.AsyncTimeout
-import org.jsoup.Jsoup
 import tachiyomi.core.common.util.system.logcat
 import java.io.IOException
 import java.net.URI
@@ -22,6 +23,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 
 /**
@@ -69,22 +71,26 @@ class CloudflareInterceptor(
                 val oldCookie = clearance(request)
                 // Solved with the request's own user agent when Cloudflare accepts it, so the request
                 // keeps it; else with Chromium's, which the host's requests then get
+                val challengeUrl = challengeUrl(original)
                 val requestUserAgent = original.header("User-Agent") ?: defaultUserAgentProvider()
                 val userAgents = ClearanceUserAgents.solveOrder(requestUserAgent, DesktopBrowser.userAgent)
-                val solvedWith = userAgents.firstOrNull { solveHeadless(original, it, oldCookie) } ?: run {
+                val solvedWith = userAgents.firstOrNull { solveHeadless(original, challengeUrl, it, oldCookie) } ?: run {
                     // The user may take minutes; the call timeout (2 min) would end the call first
                     (chain.call().timeout() as? AsyncTimeout)?.exit()
-                    val solvedInWindow = DesktopBrowser.solveChallenge(request.url.toString(), userAgents.last()) {
+                    val solvedInWindow = DesktopBrowser.solveChallenge(challengeUrl, userAgents.last()) {
                         isSolved(request, oldCookie)
                     }
                     // The window runs Chromium's own user agent, which it may have learned only while
                     // opening, so it is read after the solve
                     if (solvedInWindow) DesktopBrowser.userAgent ?: userAgents.last() else null
                 }
-                // A clearance someone else's window got already has its record
+                // A clearance from a failed challenge would only be rejected again; one from someone
+                // else's window already has its record
                 if (solvedWith != null) {
                     clearance(request)?.takeIf { clearanceUserAgents.userAgentOf(it) == null }
                         ?.let { clearanceUserAgents.record(it, solvedWith) }
+                } else {
+                    cookieManager.remove(request.url, COOKIE_NAMES, 0)
                 }
                 (solvedWith != null).also { if (it) failures.solved(host) else failures.failed(host, System.nanoTime()) }
             }
@@ -118,22 +124,58 @@ class CloudflareInterceptor(
         cookieManager.get(request.url).firstOrNull { it.name == CF_CLEARANCE }.let { it != null && it != oldCookie }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun solveHeadless(request: Request, userAgent: String, oldCookie: Cookie?): Boolean {
+    private fun solveHeadless(request: Request, challengeUrl: String, userAgent: String, oldCookie: Cookie?): Boolean {
         val latch = CountDownLatch(1)
         var webView: WebView? = null
+        val challengeFailed = AtomicBoolean(false)
+        val isRenderProcessGone = AtomicBoolean(false)
         handler.post {
             try {
                 webView = WebView(context).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.userAgentString = userAgent
+                    addJavascriptInterface(
+                        object {
+                            @Suppress("unused")
+                            @JavascriptInterface
+                            fun postMessage(event: String) {
+                                when (event) {
+                                    "interactiveBegin" -> latch.countDown()
+                                    "fail" -> {
+                                        challengeFailed.set(true)
+                                        latch.countDown()
+                                    }
+                                }
+                            }
+                        },
+                        "mihon",
+                    )
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView, url: String) {
                             // The page reloads once the challenge is solved and sets cf_clearance
-                            if (isSolved(request, oldCookie)) latch.countDown()
+                            if (!challengeFailed.get() && isSolved(request, oldCookie)) {
+                                latch.countDown()
+                                return
+                            }
+                            if (url == challengeUrl) {
+                                // KcefWebViewProvider does not invoke onReceivedHttpError, so attach
+                                // the challenge event bridge when the challenge page finishes loading
+                                view.evaluateJavascript(LISTENER_SCRIPT, null)
+                            }
+                        }
+
+                        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                            logcat(LogPriority.ERROR) {
+                                "Cloudflare: WebView renderer gone: crashed=${detail.didCrash()}, " +
+                                    "priority=${detail.rendererPriorityAtExit()}, url=$challengeUrl"
+                            }
+                            isRenderProcessGone.set(true)
+                            latch.countDown()
+                            return true
                         }
                     }
-                    loadUrl(request.url.toString(), safeHeaders(request))
+                    loadUrl(challengeUrl, safeHeaders(request.headers))
                 }
             } catch (e: Throwable) {
                 logcat(LogPriority.ERROR, e) { "Cloudflare: the WebView could not start" }
@@ -143,32 +185,53 @@ class CloudflareInterceptor(
         // Cookies also arrive between page loads; check them while waiting
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(HEADLESS_TIMEOUT_SECONDS)
         while (!latch.await(500, TimeUnit.MILLISECONDS)) {
-            if (isSolved(request, oldCookie) || System.nanoTime() > deadline) break
+            if (challengeFailed.get() || isRenderProcessGone.get() || isSolved(request, oldCookie) || System.nanoTime() > deadline) break
         }
         handler.post {
             webView?.run {
-                stopLoading()
+                if (!isRenderProcessGone.get()) {
+                    removeJavascriptInterface("mihon")
+                    stopLoading()
+                }
                 destroy()
             }
         }
-        return isSolved(request, oldCookie)
+        return !challengeFailed.get() && isSolved(request, oldCookie)
     }
 
-    private fun safeHeaders(request: Request): Map<String, String> = request.headers
-        .filter { (name, value) -> isRequestHeaderSafe(name, value) }
-        .groupBy(keySelector = { (name, _) -> name }) { (_, value) -> value }
-        .mapValues { it.value.getOrNull(0).orEmpty() }
+    internal companion object {
+        internal fun safeHeaders(headers: okhttp3.Headers): Map<String, String> = headers
+            .filter { (name, value) -> isRequestHeaderSafe(name, value) }
+            .groupBy(keySelector = { (name, _) -> name.lowercase(Locale.ENGLISH) }) { (_, value) -> value }
+            .mapValues { it.value.getOrNull(0).orEmpty() }
 
-    // Based on IsRequestHeaderSafe in Chromium's services/network/public/cpp/header_util.cc
-    private fun isRequestHeaderSafe(name: String, value: String): Boolean {
-        val lowerName = name.lowercase(Locale.ENGLISH)
-        if (lowerName in UNSAFE_HEADER_NAMES || lowerName.startsWith("proxy-")) return false
-        // The WebView's user agent setting is the one solving; a header would contradict it
-        if (lowerName == "user-agent") return false
-        return !(lowerName == "connection" && value.lowercase(Locale.ENGLISH) == "upgrade")
-    }
+        // Based on IsRequestHeaderSafe in Chromium's services/network/public/cpp/header_util.cc
+        private fun isRequestHeaderSafe(name: String, value: String): Boolean {
+            val lowerName = name.lowercase(Locale.ENGLISH)
+            if (lowerName in UNSAFE_HEADER_NAMES || lowerName.startsWith("proxy-")) return false
+            // The WebView's user agent setting is the one solving; a header would contradict it
+            if (lowerName == "user-agent") return false
+            return !(lowerName == "connection" && value.lowercase(Locale.ENGLISH) == "upgrade")
+        }
 
-    private companion object {
+        // A WebView can only load GET; non-GET challenges (e.g. POST API) solve on the site's root page
+        internal fun challengeUrl(request: Request): String = if (request.method == "GET") {
+            request.url.toString()
+        } else {
+            request.url.newBuilder().encodedPath("/").query(null).fragment(null).build().toString()
+        }
+
+        private val LISTENER_SCRIPT = """
+            if (!window.__mihonCfListener) {
+                window.__mihonCfListener = true;
+                addEventListener("message", ({data}) => {
+                    if (data?.source === "cloudflare-challenge") {
+                        mihon?.postMessage(data.event);
+                    }
+                });
+            }
+        """.trimIndent()
+
         val hostLocks = HostLocks()
 
         // When the last attempt to solve each host's challenge failed; a success removes it
@@ -179,7 +242,7 @@ class CloudflareInterceptor(
         val COOKIE_NAMES = listOf(CF_CLEARANCE)
         val UNSAFE_HEADER_NAMES = listOf(
             "content-length", "host", "trailer", "te", "upgrade", "cookie2", "keep-alive", "transfer-encoding",
-            "set-cookie",
+            "set-cookie", "origin",
         )
     }
 }
@@ -206,23 +269,12 @@ class ChallengeFailures(private val cooldownNanos: Long) {
 
 /** Whether a response is a Cloudflare challenge the app should solve (not a geo block). */
 object CloudflareChallenge {
-    private val ERROR_CODES = listOf(403, 503)
     private val SERVER_CHECK = arrayOf("cloudflare-nginx", "cloudflare")
 
-    // Real challenge pages are tens of KB; the status and Server header come from whoever answers
-    const val MAX_CHALLENGE_BYTES = 1024L * 1024
-
     fun isChallenge(response: Response): Boolean {
-        if (response.code !in ERROR_CODES || response.header("Server") !in SERVER_CHECK) return false
-        val peeked = response.peekBody(MAX_CHALLENGE_BYTES + 1)
-        if (peeked.contentLength() > MAX_CHALLENGE_BYTES) {
-            logcat(LogPriority.DEBUG) { "Cloudflare: not a challenge, the body of ${response.request.url.host} is too big" }
-            return false
-        }
-        val document = Jsoup.parse(peeked.string(), response.request.url.toString())
-        // Solve only captchas, not geo blocks
-        return document.getElementById("challenge-error-title") != null ||
-            document.getElementById("challenge-error-text") != null
+        // Checking the cf-mitigated header is the official way to detect a Cloudflare challenge:
+        // https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response/
+        return response.header("cf-mitigated") == "challenge" && response.header("Server") in SERVER_CHECK
     }
 }
 

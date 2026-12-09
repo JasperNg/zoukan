@@ -60,6 +60,7 @@ kotlin {
                 implementation(libs.libarchive)
 
                 api(libs.preferencektx)
+                implementation(androidx.webkit)
 
                 // JavaScript engine
                 implementation(libs.bundles.js.engine)

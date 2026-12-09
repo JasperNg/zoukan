@@ -360,13 +360,15 @@ class CloudflareInterceptorTest {
         override fun close() {}
     }
 
-    private fun response(code: Int, body: ResponseBody) = Response.Builder()
-        .request(Request.Builder().url("https://source.example/page").build())
-        .protocol(Protocol.HTTP_1_1).code(code).message("").header("Server", "cloudflare")
-        .body(body).build()
+    private fun response(code: Int, body: ResponseBody, cfMitigated: String? = null, server: String = "cloudflare") =
+        Response.Builder()
+            .request(Request.Builder().url("https://source.example/page").build())
+            .protocol(Protocol.HTTP_1_1).code(code).message("").header("Server", server)
+            .apply { if (cfMitigated != null) header("cf-mitigated", cfMitigated) }
+            .body(body).build()
 
     @Test
-    fun `a 403 from cloudflare with a 16 MB body is not read past the limit`() {
+    fun `a cf-mitigated challenge from cloudflare with a 16 MB body is detected without reading the body`() {
         val source = CountingSource(16L * 1024 * 1024)
         val body = object : ResponseBody() {
             private val buffered = source.buffer()
@@ -374,14 +376,15 @@ class CloudflareInterceptorTest {
             override fun contentLength() = -1L
             override fun source() = buffered
         }
-        CloudflareChallenge.isChallenge(response(403, body)) shouldBe false
-        source.read shouldBeLessThanOrEqual 1024L * 1024 + 64 * 1024
+        CloudflareChallenge.isChallenge(response(403, body, cfMitigated = "challenge")) shouldBe true
+        source.read shouldBe 0L
     }
 
     @Test
-    fun `a small challenge page is still recognised`() {
+    fun `a 403 from cloudflare without cf-mitigated challenge header is not treated as a challenge`() {
         val page = "<html><body><h1 id=\"challenge-error-title\">Checking</h1></body></html>"
-        CloudflareChallenge.isChallenge(response(403, page.toResponseBody())) shouldBe true
+        CloudflareChallenge.isChallenge(response(403, page.toResponseBody())) shouldBe false
+        CloudflareChallenge.isChallenge(response(403, page.toResponseBody(), cfMitigated = "challenge", server = "nginx")) shouldBe false
     }
 }
 
