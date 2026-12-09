@@ -355,12 +355,10 @@ class ReaderProgressAndLifecycleTest {
             }
             val folder = chapterFolder(PAGES)
             val screen = TestScreen("reader-eager-init-test-${UUID.randomUUID()}")
-            val model = try {
-                Dispatchers.setMain(Dispatchers.Unconfined)
-                registerReaderModel(screen) { newModel(row, folder, upsertHistory) }
-            } finally {
-                Dispatchers.setMain(main)
-            }
+            // Keep Dispatchers.Main on Unconfined until tearDown drains the model,
+            // avoiding concurrent TestMainDispatcher writes while init's IO work resumes on Main.
+            Dispatchers.setMain(Dispatchers.Unconfined)
+            val model = registerReaderModel(screen) { newModel(row, folder, upsertHistory) }
             withTimeout(10_000) { model.state.first { it.pages.size == PAGES } }
             withContext(Dispatchers.Main) {
                 model.onPageChanged(PAGES - 1)
