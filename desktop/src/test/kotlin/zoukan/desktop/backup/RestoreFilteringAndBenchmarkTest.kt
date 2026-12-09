@@ -49,7 +49,6 @@ import mihon.domain.extension.repository.ExtensionStoreRepository
 import okio.sink
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import uy.kohesive.injekt.api.addSingleton
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.data.AndroidDatabaseHandler
@@ -63,6 +62,7 @@ import tachiyomi.i18n.kmk.KMR
 import tachiyomi.i18n.kmk.saved_searches_feeds
 import tachiyomi.i18n.source_settings
 import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.api.get
 import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.ZoukanRuntime
