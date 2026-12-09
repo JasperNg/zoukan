@@ -353,6 +353,38 @@ class LibraryAndCategoriesBehaviorTest {
     }
 
     @Nested
+    inner class ResetInfoDialogConfirmation {
+
+        @Test
+        fun `resetting custom info asks first and runs only on confirm`() = runDesktopComposeUiTest {
+            var confirmed = 0
+            var dismissed = 0
+            val shown = mutableStateOf(true)
+            setContent {
+                if (shown.value) {
+                    LibraryResetInfoDialog(
+                        onConfirm = { confirmed++ },
+                        onDismiss = {
+                            dismissed++
+                            shown.value = false
+                        },
+                    )
+                }
+            }
+            onNodeWithText("Are you sure?").assertExists()
+
+            onNodeWithText("Cancel").performClick()
+            confirmed shouldBe 0
+            dismissed shouldBe 1
+
+            shown.value = true
+            waitForIdle()
+            onNodeWithText("OK").performClick()
+            confirmed shouldBe 1
+        }
+    }
+
+    @Nested
     inner class UpdateRunningRecomposition {
 
         @Test

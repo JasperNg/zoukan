@@ -98,6 +98,7 @@ sealed interface LibraryDialog {
     data object FavoritesSyncNotes : LibraryDialog
     data object FavoritesSyncConfirm : LibraryDialog
     data class Recommendations(val manga: List<Manga>) : LibraryDialog
+    data class ResetInfo(val mangas: List<Manga>) : LibraryDialog
     data class RemoveMerged(val mergingMangas: List<Manga>, val mergedMangaId: Long) : LibraryDialog
 }
 
@@ -843,9 +844,8 @@ class LibraryScreenModel(
         }
     }
 
-    /** Puts back the source's details of the selected entries. */
-    fun resetInfo() {
-        val mangas = selected(state.value.selection)
+    /** Puts back the source's details of [mangas]. */
+    fun resetInfo(mangas: List<Manga> = selected(state.value.selection)) {
         screenModelScope.launch {
             mangas.forEach { manga ->
                 val mangaInfo = CustomMangaInfo(

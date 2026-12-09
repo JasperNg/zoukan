@@ -76,6 +76,7 @@ import tachiyomi.i18n.action_select_all
 import tachiyomi.i18n.action_update_category
 import tachiyomi.i18n.action_update_library
 import tachiyomi.i18n.all
+import tachiyomi.i18n.are_you_sure
 import tachiyomi.i18n.browse
 import tachiyomi.i18n.download_bookmarked
 import tachiyomi.i18n.kmk.KMR
@@ -240,7 +241,7 @@ fun LibraryTab(model: LibraryScreenModel) {
                 onCleanTitles = model::cleanTitles.takeIf { selectionFlags.cleanTitles },
                 onCollectRecommendations = { model.openDialog(LibraryDialog.Recommendations(model.selectedManga())) }.takeIf { state.selection.size > 1 },
                 onAddToMangaDex = model::syncMangaToDex.takeIf { selectionFlags.addToMangadex },
-                onResetInfo = model::resetInfo.takeIf { selectionFlags.resetInfo },
+                onResetInfo = { model.openDialog(LibraryDialog.ResetInfo(model.selectedManga())) }.takeIf { selectionFlags.resetInfo },
                 // SY <--
             )
         } else {
@@ -418,6 +419,10 @@ fun LibraryTab(model: LibraryScreenModel) {
         is LibraryDialog.DeleteDownloads -> LibraryDeleteDownloadsDialog(
             dialog.ids.size,
             onConfirm = { model.deleteDownloads(dialog.ids) },
+            onDismiss = { model.dismissDialog() },
+        )
+        is LibraryDialog.ResetInfo -> LibraryResetInfoDialog(
+            onConfirm = { model.resetInfo(dialog.mangas) },
             onDismiss = { model.dismissDialog() },
         )
         LibraryDialog.FavoritesSyncNotes -> SyncFavoritesNotesDialog(
@@ -676,6 +681,18 @@ internal fun LibraryDeleteDownloadsDialog(entryCount: Int, onConfirm: () -> Unit
         title = localizedPlural(DMR.plurals.delete_downloads_of_entries, entryCount, entryCount),
         text = localized(DMR.strings.delete_downloads_cannot_be_undone),
         confirmLabel = localized(DMR.strings.delete_downloads),
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
+}
+
+/** Asks before resetting the custom info of selected entries. */
+@Composable
+internal fun LibraryResetInfoDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    ConfirmDestructiveDialog(
+        title = localized(SYMR.strings.reset_info),
+        text = localized(MR.strings.are_you_sure),
+        confirmLabel = localized(MR.strings.action_ok),
         onConfirm = onConfirm,
         onDismiss = onDismiss,
     )

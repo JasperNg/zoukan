@@ -395,7 +395,11 @@ private fun FilterItem(filter: Filter<*>, version: Int, onChange: () -> Unit, st
                 },
                 role = Role.Checkbox,
             ) {
-                filter.state = (filter.state + 1) % 3
+                filter.state = when (filter.state) {
+                    Filter.TriState.STATE_IGNORE -> Filter.TriState.STATE_INCLUDE
+                    Filter.TriState.STATE_INCLUDE -> Filter.TriState.STATE_EXCLUDE
+                    else -> Filter.TriState.STATE_IGNORE
+                }
                 onChange()
             }.padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -423,7 +427,10 @@ private fun FilterItem(filter: Filter<*>, version: Int, onChange: () -> Unit, st
             var open by remember { mutableStateOf(false) }
             Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("${filter.name}: ${filter.values.getOrNull(filter.state)}", modifier = Modifier.weight(1f))
+                    Text(
+                        "${filter.name}: ${filter.values.getOrNull(filter.state)?.toString().orEmpty()}",
+                        modifier = Modifier.weight(1f),
+                    )
                     Icon(Icons.Outlined.ExpandMore, null)
                 }
                 DropdownMenu(open, onDismissRequest = { open = false }) {

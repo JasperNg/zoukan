@@ -16,7 +16,7 @@ fun Manga.toSManga(): SManga = SManga.create().also {
     it.description = ogDescription
     it.genre = ogGenre.orEmpty().joinToString()
     it.status = ogStatus.toInt()
-    it.thumbnail_url = thumbnailUrl
+    it.thumbnail_url = ogThumbnailUrl
     it.initialized = initialized
     it.memo = memo
 }

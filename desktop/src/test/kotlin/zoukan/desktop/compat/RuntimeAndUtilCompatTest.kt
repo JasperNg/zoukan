@@ -13,7 +13,9 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
 import kotlinx.coroutines.runBlocking
 import mihon.domain.source.interactor.UpdateMangaFromRemote
 import org.junit.jupiter.api.AfterEach
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.io.TempDir
 import rx.Observable
 import tachiyomi.domain.manga.model.Manga
 import zoukan.desktop.domain.RefreshManga
+import zoukan.desktop.domain.toSManga
 import zoukan.desktop.testing.Await
 import zoukan.desktop.ui.reader.KeepAwake
 import java.io.File
@@ -412,5 +415,13 @@ class UpdateMangaFromRemoteTest {
         }
         val result = runBlocking { UpdateMangaFromRemote(mockk(), refreshManga)(source = mockk(), manga = manga) }
         result.exceptionOrNull().shouldBeInstanceOf<java.io.IOException>()
+    }
+
+    @Test
+    fun `toSManga passes source cover URL instead of custom cover URL`() {
+        val customManga = spyk(manga.copy(ogThumbnailUrl = "https://source.example/cover.jpg")).also {
+            every { it.thumbnailUrl } returns "https://custom.example/cover.jpg"
+        }
+        customManga.toSManga().thumbnail_url shouldBe "https://source.example/cover.jpg"
     }
 }
