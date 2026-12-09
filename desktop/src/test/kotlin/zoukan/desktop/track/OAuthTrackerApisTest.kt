@@ -358,6 +358,21 @@ class MyAnimeListApiTest {
     }
 
     @Test
+    fun `partial start and finish dates parse year-month and year formats`() = runBlocking<Unit> {
+        signIn()
+        http.answer(
+            """{"id": 2, "num_chapters": 10, "my_list_status": {"status": "completed", "score": 9, "num_chapters_read": 10,
+               "is_rereading": false, "start_date": "2024-11", "finish_date": "2025"}}""",
+        )
+        http.answer("""{"status": "completed", "score": 9, "num_chapters_read": 10, "is_rereading": false, "start_date": "2024-11", "finish_date": "2025"}""")
+
+        val bound = mal.bind(track(), hasReadChapters = true)
+
+        bound.started_reading_date shouldBe date("2024-11-01")
+        bound.finished_reading_date shouldBe date("2025-01-01")
+    }
+
+    @Test
     fun `progress, status and score updates send the list status`() = runBlocking<Unit> {
         signIn()
         http.answer("""{"status": "reading", "score": 7, "num_chapters_read": 15, "is_rereading": true}""")
@@ -791,7 +806,7 @@ class KitsuApiTest {
 
 /**
  * Shikimori's search, bind, update and delete, as the requests the shared tracker sends to
- * shikimori.one and the answers it maps, with recorded answers in place of the network.
+ * shikimori.io and the answers it maps, with recorded answers in place of the network.
  */
 class ShikimoriApiTest {
 
@@ -824,7 +839,7 @@ class ShikimoriApiTest {
     private fun track() = Track.create(4L).apply {
         remote_id = 21
         title = "One Piece"
-        tracking_url = "https://shikimori.one/mangas/21-one-piece"
+        tracking_url = "https://shikimori.io/mangas/21-one-piece"
     }
 
     private val onePiece = """
@@ -849,7 +864,7 @@ class ShikimoriApiTest {
 
         val request = http.requests.single()
         request.method shouldBe "GET"
-        request.url.host shouldBe "shikimori.one"
+        request.url.host shouldBe "shikimori.io"
         request.path shouldBe "/api/mangas"
         request.url.queryParameter("search") shouldBe "one piece"
         request.url.queryParameter("order") shouldBe "popularity"
@@ -860,8 +875,8 @@ class ShikimoriApiTest {
         val first = results[0]
         first.tracker_id shouldBe 4L
         first.title shouldBe "One Piece"
-        first.cover_url shouldBe "https://shikimori.one/system/mangas/preview/21.jpg"
-        first.tracking_url shouldBe "https://shikimori.one/mangas/21-one-piece"
+        first.cover_url shouldBe "https://shikimori.io/system/mangas/preview/21.jpg"
+        first.tracking_url shouldBe "https://shikimori.io/mangas/21-one-piece"
         first.score shouldBe 8.62
         first.total_chapters shouldBe 0L
         first.publishing_status shouldBe "ongoing"
@@ -965,7 +980,7 @@ class ShikimoriApiTest {
 
         val request = http.requests.single()
         request.method shouldBe "DELETE"
-        request.url.toString() shouldBe "https://shikimori.one/api/v2/user_rates/9001"
+        request.url.toString() shouldBe "https://shikimori.io/api/v2/user_rates/9001"
         request.headers["Authorization"] shouldBe "Bearer $ACCESS"
     }
 
@@ -982,7 +997,7 @@ class ShikimoriApiTest {
 
         val (refresh, search) = http.requests
         refresh.method shouldBe "POST"
-        refresh.url.toString() shouldBe "https://shikimori.one/oauth/token"
+        refresh.url.toString() shouldBe "https://shikimori.io/oauth/token"
         refresh.form()["grant_type"] shouldBe "refresh_token"
         refresh.form()["refresh_token"] shouldBe REFRESH
         search.headers["Authorization"] shouldBe "Bearer new-access"

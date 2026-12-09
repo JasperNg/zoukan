@@ -27,7 +27,7 @@ object BlockPolicy {
         "www.gstatic.com",
         "anilist.co",
         "myanimelist.net",
-        "shikimori.one",
+        "shikimori.io",
         "bgm.tv",
         "bangumi.tv",
         "mangadex.org",

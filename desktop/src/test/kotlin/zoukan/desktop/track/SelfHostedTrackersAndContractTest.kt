@@ -80,6 +80,7 @@ import tachiyomi.domain.track.interactor.DeleteTrack
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.interactor.InsertTrack
 import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addFactory
 import uy.kohesive.injekt.api.addSingleton
 import zoukan.desktop.app.Toasts
 import zoukan.desktop.db.DesktopDatabase
@@ -238,6 +239,22 @@ class KavitaApiTest {
         http.answer("""{"title":"Unauthorized"}""", code = 401)
         shouldThrow<IOException> { kavita.api.getTrackSearch(SERIES_URL) }
         http.requests.map { it.path } shouldContainExactly listOf("/api/Plugin/authenticate")
+    }
+
+    @Test
+    fun `loadOAuth skips missing sources and interceptor fails cleanly when no token is loaded`() = runBlocking<Unit> {
+        val missingSourceManager = mockk<SourceManager> {
+            every { this@mockk.get(any()) } returns null
+        }
+        Injekt.addFactory { missingSourceManager }
+        val isolatedKavita = Kavita(7L)
+
+        isolatedKavita.loadOAuth(API)
+        isolatedKavita.authentications?.getToken(API) shouldBe null
+
+        val err = shouldThrow<IOException> { isolatedKavita.api.getTrackSearch(SERIES_URL) }
+        err.message shouldContain "Could not log in to the Kavita server"
+        http.requests shouldHaveSize 0
     }
 
     @Test
@@ -547,6 +564,7 @@ class KomgaTrackingContractTest {
         val delayedStore = mockk<DelayedTrackingStore>(relaxed = true)
 
         Injekt.addSingleton<MangaRepository>(mangaRepo)
+        Injekt.addSingleton(GetManga(mangaRepo))
         Injekt.addSingleton(getTracks)
         Injekt.addSingleton(insertTrack)
         Injekt.addSingleton(deleteTrack)

@@ -53,7 +53,7 @@ class TrackerLogin(
     fun userNameLabel(tracker: Tracker): String = if (tracker.id == trackerManager.kitsu.id) "Email" else "User name"
 
     fun authUrl(tracker: Tracker): String? = when (tracker.id) {
-        trackerManager.myAnimeList.id -> MyAnimeListApi.authUrl()
+        trackerManager.myAnimeList.id -> MyAnimeListApi.authUrl(trackPreferences, trackerManager.myAnimeList)
         trackerManager.aniList.id -> AnilistApi.authUrl()
         trackerManager.shikimori.id -> ShikimoriApi.authUrl()
         trackerManager.bangumi.id -> BangumiApi.authUrl()

@@ -25,6 +25,7 @@ import eu.kanade.tachiyomi.data.backup.models.metadata.BackupSearchTag
 import eu.kanade.tachiyomi.data.backup.models.metadata.BackupSearchTitle
 import eu.kanade.tachiyomi.data.backup.restore.BackupContentRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.FeedRestorer
+import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.PreferenceRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.SavedSearchRestorer
 import exh.source.MERGED_SOURCE_ID
@@ -48,6 +49,7 @@ import mihon.domain.extension.repository.ExtensionStoreRepository
 import okio.sink
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import uy.kohesive.injekt.api.addSingleton
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.data.AndroidDatabaseHandler
@@ -309,6 +311,64 @@ class SavedSearchRestoreTest {
 
         handler.awaitList { feed_saved_searchQueries.selectAllFeedWithSavedSearch() }.size shouldBe feedsAfterOne
         handler.awaitList { saved_searchQueries.selectAll() }.size shouldBe searchesAfterOne
+    }
+
+    @Test
+    fun `restoring duplicate backup history entries for the same chapter sums duration once and keeps latest readAt`() = withHandler { handler ->
+        val mangaRepo = tachiyomi.data.manga.MangaRepositoryImpl(handler)
+        val chapterRepo = tachiyomi.data.chapter.ChapterRepositoryImpl(handler)
+        val categoryRepo = tachiyomi.data.category.CategoryRepositoryImpl(handler)
+        val trackRepo = tachiyomi.data.track.TrackRepositoryImpl(handler)
+        val getChaptersByMangaId = tachiyomi.domain.chapter.interactor.GetChaptersByMangaId(chapterRepo)
+        val restorer = MangaRestorer(
+            isSync = false,
+            handler = handler,
+            getCategories = tachiyomi.domain.category.interactor.GetCategories(categoryRepo),
+            getMangaByUrlAndSourceId = tachiyomi.domain.manga.interactor.GetMangaByUrlAndSourceId(mangaRepo),
+            getChaptersByMangaId = getChaptersByMangaId,
+            mangaRepository = mangaRepo,
+            getTracks = tachiyomi.domain.track.interactor.GetTracks(trackRepo),
+            insertTrack = tachiyomi.domain.track.interactor.InsertTrack(trackRepo),
+            fetchInterval = tachiyomi.domain.manga.interactor.FetchInterval(getChaptersByMangaId),
+            setCustomMangaInfo = mockk(relaxed = true),
+            insertFlatMetadata = mockk(relaxed = true),
+            getFlatMetadataById = mockk(relaxed = true) { coEvery { await(any()) } returns null },
+        )
+        val backupManga = BackupManga(
+            source = 1L,
+            url = "/manga/dup",
+            title = "Dup History Manga",
+            favorite = true,
+            chapters = listOf(BackupChapter(url = "/ch/1", name = "Ch 1")),
+            history = listOf(
+                BackupHistory(url = "/ch/1", lastRead = 2_000L, readDuration = 500L),
+                BackupHistory(url = "/ch/1", lastRead = 5_000L, readDuration = 700L),
+            ),
+        )
+        val previousInjekt = uy.kohesive.injekt.Injekt
+        uy.kohesive.injekt.Injekt = uy.kohesive.injekt.api.InjektScope(
+            uy.kohesive.injekt.registry.default.DefaultRegistrar(),
+        ).apply {
+            addSingleton(
+                mockk<tachiyomi.domain.manga.interactor.GetCustomMangaInfo> {
+                    every { this@mockk.get(any()) } returns null
+                },
+            )
+        }
+        try {
+            restorer.restore(backupManga, emptyList())
+            val dbManga = mangaRepo.getMangaByUrlAndSourceId("/manga/dup", 1L)!!
+            val rowAfterFirst = handler.awaitList { historyQueries.getHistoryByChapterUrl(dbManga.id, "/ch/1") }.single()
+            rowAfterFirst.last_read?.time shouldBe 5_000L
+            rowAfterFirst.time_read shouldBe 1_200L
+
+            restorer.restore(backupManga, emptyList())
+            val rowAfterSecond = handler.awaitList { historyQueries.getHistoryByChapterUrl(dbManga.id, "/ch/1") }.single()
+            rowAfterSecond.last_read?.time shouldBe 5_000L
+            rowAfterSecond.time_read shouldBe 1_200L
+        } finally {
+            uy.kohesive.injekt.Injekt = previousInjekt
+        }
     }
 }
 
