@@ -29,6 +29,7 @@ import tachiyomi.i18n.information_webview_outdated
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -64,14 +65,15 @@ class CloudflareInterceptor(
         val request = chain.request()
         val lock = hostLocks.computeIfAbsent(request.url.host) { ReentrantReadWriteLock() }
 
-        val (response, clearance) = lock.read {
-            val response = chain.proceed(request)
-            if (!shouldIntercept(response)) return response
-            response to clearance(request.url)
-        }
+        // Wait for any active challenge solve on this host without holding the read lock across proceed(),
+        // so a nested synchronous request to the same host cannot self-deadlock on write lock acquisition.
+        lock.read {}
 
-        // write releases the read hold of a request made from within another to the same host, like an extension
-        // refreshing a token, which would otherwise wait on itself
+        val response = chain.proceed(request)
+        if (!shouldIntercept(response)) return response
+
+        val clearance = clearance(request.url)
+
         lock.write {
             // Another request may have solved the challenge while this one waited
             if (isCleared(request.url, clearance)) {
@@ -124,10 +126,9 @@ class CloudflareInterceptor(
         val useIsolatedWorld = WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD)
 
         var challengeFound = false
-        var cloudflareBypassed = false
-        var challengeFailed = false
-        var isWebViewOutdated = false
-        var isRenderProcessGone = false
+        val cloudflareBypassed = AtomicBoolean(false)
+        val challengeFailed = AtomicBoolean(false)
+        val isRenderProcessGone = AtomicBoolean(false)
 
         val origRequestUrl = originalRequest.url.toString()
         // A WebView can only load a page with GET, and loading the url of another method usually reaches an
@@ -148,7 +149,7 @@ class CloudflareInterceptor(
                     // The challenge cannot be solved non-interactively, abort.
                     "interactiveBegin" -> latch.countDown()
                     "fail" -> {
-                        challengeFailed = true
+                        challengeFailed.set(true)
                         latch.countDown()
                     }
                 }
@@ -181,8 +182,8 @@ class CloudflareInterceptor(
 
             webview.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
-                    if (!challengeFailed && isCleared(originalRequest.url, originalClearance)) {
-                        cloudflareBypassed = true
+                    if (!challengeFailed.get() && isCleared(originalRequest.url, originalClearance)) {
+                        cloudflareBypassed.set(true)
                         latch.countDown()
                     }
 
@@ -218,7 +219,7 @@ class CloudflareInterceptor(
                         "WebView renderer gone during Cloudflare bypass: crashed=${detail.didCrash()}, " +
                             "priority=${detail.rendererPriorityAtExit()}, url=$origRequestUrl"
                     }
-                    isRenderProcessGone = true
+                    isRenderProcessGone.set(true)
                     latch.countDown()
                     return true
                 }
@@ -229,14 +230,16 @@ class CloudflareInterceptor(
 
         latch.awaitFor30Seconds()
 
+        val bypassed = cloudflareBypassed.get()
         executor.execute {
             // Only destroy can be called on a WebView whose renderer is gone
-            if (!cloudflareBypassed && !isRenderProcessGone) {
-                isWebViewOutdated = webview?.isOutdated() == true
+            if (!bypassed && !isRenderProcessGone.get() && webview?.isOutdated() == true) {
+                // Prompt user to update WebView if it seems too outdated
+                context.toast(MR.strings.information_webview_outdated, Toast.LENGTH_LONG)
             }
 
             webview?.run {
-                if (!isRenderProcessGone) {
+                if (!isRenderProcessGone.get()) {
                     if (useIsolatedWorld) {
                         WebViewCompat.removeWebMessageListener(
                             this,
@@ -254,13 +257,9 @@ class CloudflareInterceptor(
         }
 
         // Throw exception if we failed to bypass Cloudflare
-        if (!cloudflareBypassed) {
+        if (!bypassed) {
             // A clearance from a failed challenge would only be rejected again
             cookieManager.remove(originalRequest.url, COOKIE_NAMES, 0)
-            // Prompt user to update WebView if it seems too outdated
-            if (isWebViewOutdated) {
-                context.toast(MR.strings.information_webview_outdated, Toast.LENGTH_LONG)
-            }
 
             throw CloudflareBypassException()
         }

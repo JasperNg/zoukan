@@ -19,6 +19,7 @@ import mihon.data.extension.repository.ExtensionStoreRepositoryImpl
 import mihon.data.extension.service.ExtensionStoreService
 import mihon.domain.extension.interactor.AddExtensionStore
 import mihon.domain.extension.interactor.GetExtensionStores
+import mihon.domain.extension.interactor.UpdateExtensionStores
 import mihon.domain.extension.repository.ExtensionStoreRepository
 import tachiyomi.core.common.preference.DesktopPreferenceStore
 import tachiyomi.core.common.preference.PreferenceStore
@@ -112,6 +113,7 @@ class DesktopAppModule(
         addSingletonFactory<ExtensionStoreRepository> { ExtensionStoreRepositoryImpl(get(), get()) }
         addSingletonFactory { GetExtensionStores(get()) }
         addSingletonFactory { AddExtensionStore(get()) }
+        addSingletonFactory { UpdateExtensionStores(get()) }
         addSingletonFactory<StubSourceRepository> { StubSourceRepositoryImpl(get()) }
 
         addSingletonFactory { ExtensionTrust(get()) }

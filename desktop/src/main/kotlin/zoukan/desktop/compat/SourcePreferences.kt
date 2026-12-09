@@ -29,6 +29,8 @@ class SourcePreferences(private val preferenceStore: PreferenceStore) {
 
     fun disabledSources() = preferenceStore.getStringSet("hidden_catalogues", emptySet())
 
+    fun disabledRepos() = preferenceStore.getStringSet("disabled_repos", emptySet())
+
     fun relatedMangas() = preferenceStore.getBoolean("related_mangas", true)
 
     // SY's batch recommendation search (exh.recs.batch.SearchFlags)

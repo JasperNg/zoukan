@@ -115,7 +115,11 @@ internal class HttpPageLoader(
     /**
      * Loads a page through the queue. Handles re-enqueueing pages if they were evicted from the cache.
      */
-    override suspend fun loadPage(page: ReaderPage) = withIOContext {
+    override suspend fun loadPage(page: ReaderPage) {
+        loadPage(page, PriorityPage.DEFAULT)
+    }
+
+    private suspend fun loadPage(page: ReaderPage, priority: Int): Nothing = withIOContext {
         val imageUrl = page.imageUrl
 
         // Check if the image has been deleted
@@ -130,7 +134,7 @@ internal class HttpPageLoader(
 
         val queuedPages = mutableListOf<PriorityPage>()
         if (page.status == Page.State.Queue) {
-            queuedPages += PriorityPage(page, PriorityPage.DEFAULT).also { queue.offer(it) }
+            queuedPages += PriorityPage(page, priority).also { queue.offer(it) }
         }
         queuedPages += preloadNextPages(page, preloadSize)
 
@@ -159,7 +163,7 @@ internal class HttpPageLoader(
         }
 
         if (readerPreferences.readerInstantRetry().get()) {
-            boostPage(page)
+            boostPage(page, PriorityPage.RETRY)
         } else {
             // EXH <--
             queue.offer(PriorityPage(page, PriorityPage.RETRY))
@@ -239,10 +243,10 @@ internal class HttpPageLoader(
     }
 
     // EXH -->
-    fun boostPage(page: ReaderPage) {
+    fun boostPage(page: ReaderPage, priority: Int = PriorityPage.DEFAULT) {
         if (page.status == Page.State.Queue) {
             scope.launchIO {
-                loadPage(page)
+                loadPage(page, priority)
             }
         }
     }

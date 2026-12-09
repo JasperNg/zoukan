@@ -13,9 +13,16 @@ import kotlinx.coroutines.launch
 import mihon.domain.extension.interactor.AddExtensionStore
 import mihon.domain.extension.interactor.GetExtensionStores
 import mihon.domain.extension.interactor.RemoveExtensionStore
+import mihon.domain.extension.interactor.UpdateExtensionStores
+import mihon.domain.extension.model.ChangedExtensionStore
 import mihon.domain.extension.model.ExtensionStore
+import mihon.domain.extension.model.ExtensionStoreChangedException
+import mihon.domain.extension.model.remapIndexUrls
+import tachiyomi.core.common.preference.getAndSet
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
+import tachiyomi.i18n.kmk.ext_store_signing_key_changed
 import tachiyomi.i18n.last_used_source
 import tachiyomi.i18n.pinned_sources
 import uy.kohesive.injekt.Injekt
@@ -54,6 +61,7 @@ class BrowseScreenModel(
     private val sourcePreferences: SourcePreferences = Injekt.get(),
     private val uiPreferences: UiPreferences = Injekt.get(),
     private val exhPreferences: exh.source.ExhPreferences = Injekt.get(),
+    private val updateStores: UpdateExtensionStores = Injekt.get(),
     // ZOUKAN <--
 ) : StateScreenModel<BrowseScreenModel.State>(State()) {
 
@@ -277,11 +285,26 @@ class BrowseScreenModel(
         mutableState.update { it.copy(refreshing = true) }
         screenModelScope.launch {
             try {
+                val changedStores = LinkedHashMap<String, ChangedExtensionStore>()
+                refreshSavedExtensionStores(updateStores, sourcePreferences).forEach { changed ->
+                    changedStores.putIfAbsent(changed.store.indexUrl, changed)
+                }
                 val results = extensionManager.findAvailableExtensions()
                 // With no store there is nothing to check: say so rather than seem to do nothing
                 if (results.isEmpty()) Toasts.show(localized(DMR.strings.add_an_extension_store_to_find))
                 results.forEach { (store, result) ->
-                    result.onFailure { Toasts.error(localized(DMR.strings.could_not_load, store.name), it) }
+                    result.onFailure { error ->
+                        if (error is ExtensionStoreChangedException) {
+                            changedStores.putIfAbsent(error.changed.store.indexUrl, error.changed)
+                        } else {
+                            Toasts.error(localized(DMR.strings.could_not_load, store.name), error)
+                        }
+                    }
+                }
+                changedStores.values.forEach { changed ->
+                    Toasts.show(
+                        localized(KMR.strings.ext_store_signing_key_changed, changed.store.name, changed.servedName),
+                    )
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -378,4 +401,16 @@ class BrowseScreenModel(
         val BLACKLISTED_EXTENSIONS = setOf("eu.kanade.tachiyomi.extension.all.ehentai")
         // ZOUKAN <--
     }
+}
+
+internal suspend fun refreshSavedExtensionStores(
+    updateStores: UpdateExtensionStores,
+    sourcePreferences: SourcePreferences,
+): List<ChangedExtensionStore> {
+    val refresh = updateStores()
+    if (refresh.renamed.isNotEmpty()) {
+        sourcePreferences.disabledRepos().getAndSet { it.remapIndexUrls(refresh.renamed) }
+    }
+    val disabledRepos = sourcePreferences.disabledRepos().get()
+    return refresh.changed.filterNot { it.store.indexUrl in disabledRepos }
 }

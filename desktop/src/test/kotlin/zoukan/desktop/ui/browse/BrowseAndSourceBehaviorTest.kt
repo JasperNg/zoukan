@@ -29,10 +29,12 @@ import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -40,6 +42,11 @@ import kotlinx.coroutines.withTimeout
 import mihon.domain.extension.interactor.AddExtensionStore
 import mihon.domain.extension.interactor.GetExtensionStores
 import mihon.domain.extension.interactor.RemoveExtensionStore
+import mihon.domain.extension.interactor.UpdateExtensionStores
+import mihon.domain.extension.model.ChangedExtensionStore
+import mihon.domain.extension.model.ExtensionStore
+import mihon.domain.extension.model.ExtensionStoreChangedException
+import mihon.domain.extension.model.ExtensionStoresRefresh
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -68,10 +75,13 @@ import tachiyomi.domain.source.interactor.InsertSavedSearch
 import tachiyomi.domain.source.interactor.ReorderFeed
 import tachiyomi.domain.source.model.FeedSavedSearch
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.i18n.kmk.KMR
+import tachiyomi.i18n.kmk.ext_store_signing_key_changed
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import xyz.nulldev.ts.api.http.serializer.FilterSerializer
 import zoukan.desktop.app.DesktopPreferences
+import zoukan.desktop.app.Toasts
 import zoukan.desktop.compat.localized
 import zoukan.desktop.db.DatabaseThread
 import zoukan.desktop.db.DesktopDatabase
@@ -132,6 +142,7 @@ class BrowseAndSourceBehaviorTest {
         Injekt.addSingleton(mockk<GetExtensionStores> { coEvery { subscribe() } returns flowOf(emptyList()) })
         Injekt.addSingleton(mockk<AddExtensionStore>(relaxed = true))
         Injekt.addSingleton(mockk<RemoveExtensionStore>(relaxed = true))
+        Injekt.addSingleton(mockk<UpdateExtensionStores> { coEvery { this@mockk.invoke() } returns ExtensionStoresRefresh() })
         Injekt.addSingleton(
             mockk<DesktopExtensionManager>(relaxed = true) {
                 every { installedExtensionsFlow } returns MutableStateFlow(emptyMap())
@@ -468,6 +479,76 @@ class BrowseAndSourceBehaviorTest {
             setContent { Navigator(ExtensionDetailsScreen("eu.kanade.tachiyomi.extension.en.missing")) }
             waitForIdle()
             onNodeWithText("This extension is not installed.").assertExists()
+        }
+    }
+
+    @Test
+    fun `refreshAvailable updates stores, remaps disabled repos, and deduplicates changed store warnings`() {
+        val movedOld = "https://store.example/repo.json"
+        val movedNew = "https://store.example/index.min.json"
+        sourcePrefs.disabledRepos().set(setOf(movedOld))
+
+        val changedEnabled = ExtensionStore(
+            indexUrl = "https://changed.example/index.min.json",
+            name = "Primary Store",
+            badgeLabel = "Primary",
+            signingKey = "key-1",
+            contact = ExtensionStore.Contact("https://changed.example", null),
+            isLegacy = false,
+            extensionListUrl = null,
+        )
+        val changedDisabled = changedEnabled.copy(
+            indexUrl = movedNew,
+            name = "Disabled Store",
+        )
+        val changedDuplicate = ChangedExtensionStore(changedEnabled, servedName = "Mirror Store")
+        val manager: DesktopExtensionManager = Injekt.getInstance(DesktopExtensionManager::class.java)
+        coEvery { manager.findAvailableExtensions() } returns mapOf(
+            changedEnabled to Result.failure(ExtensionStoreChangedException(changedDuplicate)),
+        )
+        val updateStores = mockk<UpdateExtensionStores> {
+            coEvery { this@mockk.invoke() } returns ExtensionStoresRefresh(
+                renamed = mapOf(movedOld to movedNew),
+                changed = listOf(changedDuplicate, ChangedExtensionStore(changedDisabled, servedName = "Other Store")),
+            )
+        }
+        val sourceManager = mockk<SourceManager>(relaxed = true) {
+            every { sources } returns MutableStateFlow(emptyList())
+            every { isInitialized } returns MutableStateFlow(true)
+        }
+        val model = BrowseScreenModel(
+            extensionManager = manager,
+            sourceManager = sourceManager,
+            preferences = desktopPrefs,
+            getStores = Injekt.getInstance(GetExtensionStores::class.java),
+            addStore = Injekt.getInstance(AddExtensionStore::class.java),
+            removeStore = Injekt.getInstance(RemoveExtensionStore::class.java),
+            sourcePreferences = sourcePrefs,
+            uiPreferences = uiPrefs,
+            exhPreferences = exhPrefs,
+            updateStores = updateStores,
+        )
+        try {
+            val shown = mutableListOf<String>()
+            val collector = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
+                Toasts.flow.collect { shown += it }
+            }
+            try {
+                model.refreshAvailable()
+                Await.until("refresh completes") { !model.state.value.refreshing }
+                sourcePrefs.disabledRepos().get() shouldBe setOf(movedNew)
+                val expected = localized(
+                    KMR.strings.ext_store_signing_key_changed,
+                    "Primary Store",
+                    "Mirror Store",
+                )
+                shown.count { it == expected } shouldBe 1
+                shown.none { it.contains("Disabled Store") } shouldBe true
+            } finally {
+                collector.cancel()
+            }
+        } finally {
+            disposeAndJoin(model)
         }
     }
 }

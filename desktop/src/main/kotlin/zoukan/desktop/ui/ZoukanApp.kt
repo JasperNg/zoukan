@@ -354,6 +354,9 @@ fun startUi(dirs: ZoukanDirs) {
     AppScope.launch {
         zoukan.desktop.app.runCatchingCancellable { manager.init() }
             .onFailure { logcat(LogPriority.ERROR, it) { "Loading extensions failed" } }
+        zoukan.desktop.app.runCatchingCancellable {
+            zoukan.desktop.ui.browse.refreshSavedExtensionStores(Injekt.get(), Injekt.get())
+        }
         zoukan.desktop.app.runCatchingCancellable { manager.findAvailableExtensions() }
     }
     // Only the kind: the title and text can name what is read, and the log's end goes into crash
