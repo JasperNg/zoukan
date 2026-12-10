@@ -23,7 +23,11 @@ val Project.libs get() = the<LibrariesForLibs>()
 
 internal fun Project.configureAndroid(commonExtension: CommonExtension) {
     commonExtension.apply {
-        compileSdk = AndroidConfig.COMPILE_SDK
+        compileSdk {
+            version = release(AndroidConfig.COMPILE_SDK) {
+                minorApiLevel = AndroidConfig.COMPILE_SDK_MINOR
+            }
+        }
 
         defaultConfig.minSdk = AndroidConfig.MIN_SDK
 

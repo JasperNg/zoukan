@@ -5,6 +5,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget as KotlinJvmTarget
 
 object AndroidConfig {
     const val COMPILE_SDK = 37
+    const val COMPILE_SDK_MINOR = 2
     const val TARGET_SDK = 36
     const val MIN_SDK = 26
 
