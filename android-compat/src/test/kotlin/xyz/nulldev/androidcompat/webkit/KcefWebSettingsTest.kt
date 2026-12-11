@@ -1,10 +1,13 @@
 package xyz.nulldev.androidcompat.webkit
 
 import android.webkit.WebSettings
+import android.webkit.WebView
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldMatch
+import io.kotest.matchers.types.shouldNotBeSameInstanceAs
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -231,5 +234,47 @@ class KcefWebSettingsTest {
         KcefWebSettings.windowsPlatformVersion(22000) shouldBe "14.0.0"
         KcefWebSettings.windowsPlatformVersion(22631) shouldBe "15.0.0"
         KcefWebSettings.parseWindowsBuild("    CurrentBuildNumber    REG_SZ    22631") shouldBe 22631
+    }
+
+    @Test
+    fun `WebView getCurrentWebViewPackage reports Chromium PackageInfo`() {
+        val first = WebView.getCurrentWebViewPackage().shouldNotBeNull()
+        val second = WebView.getCurrentWebViewPackage().shouldNotBeNull()
+        first shouldNotBeSameInstanceAs second
+        first.packageName shouldBe "com.google.android.webview"
+        first.applicationInfo.shouldNotBeNull().packageName shouldBe "com.google.android.webview"
+        first.versionName.shouldNotBeNull().shouldMatch(Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$"))
+
+        KcefWebSettings.userAgentProvider = { "Mozilla/5.0 Chrome/155.0.0.0 Safari/537.36" }
+        val fromProvider = WebView.getCurrentWebViewPackage().shouldNotBeNull()
+        fromProvider.versionName shouldBe "155.0.0.0"
+    }
+
+    @Test
+    fun `currentWebViewPackage resolves Chromium version from UA and classpath`() {
+        KcefWebSettings.currentWebViewPackage(
+            userAgent = "Mozilla/5.0 Chrome/152.0.0.0 Safari/537.36",
+            chromiumFullVersion = "152.0.7977.83",
+        ).versionName shouldBe "152.0.7977.83"
+
+        KcefWebSettings.currentWebViewPackage(
+            userAgent = "Mozilla/5.0 Chrome/155.0.0.0 Safari/537.36",
+            chromiumFullVersion = "152.0.7977.83",
+        ).versionName shouldBe "155.0.0.0"
+
+        KcefWebSettings.currentWebViewPackage(
+            userAgent = "okhttp/5.3.2",
+            chromiumFullVersion = "152.0.7977.83",
+        ).versionName shouldBe "152.0.7977.83"
+
+        KcefWebSettings.currentWebViewPackage(
+            userAgent = null,
+            chromiumFullVersion = null,
+        ).versionName shouldBe "152.0.0.0"
+
+        KcefWebSettings.currentWebViewPackage(
+            userAgent = "   ",
+            chromiumFullVersion = null,
+        ).versionName shouldBe "152.0.0.0"
     }
 }

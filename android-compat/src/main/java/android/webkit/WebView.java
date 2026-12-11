@@ -1422,7 +1422,10 @@ public class WebView extends AbsoluteLayout
 
     @Nullable
     public static PackageInfo getCurrentWebViewPackage() {
-        throw new RuntimeException("Stub!");
+        // ZOUKAN -->
+        // Extensions read the installed WebView's Chromium version (e.g. for fallback User-Agent headers).
+        return xyz.nulldev.androidcompat.webkit.KcefWebSettings.currentWebViewPackage();
+        // ZOUKAN <--
     }
 
     public void onActivityResult(int requestCode, int resultCode, Intent data) {

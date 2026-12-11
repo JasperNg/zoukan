@@ -591,6 +591,38 @@ class KcefWebSettings : WebSettings() {
                 ?.let { Regex("chromium-(\\d+(?:\\.\\d+){3})").find(it)?.groupValues?.get(1) }
         }
 
+        /** PackageInfo describing the desktop Chromium WebView, for [android.webkit.WebView.getCurrentWebViewPackage]. */
+        @JvmStatic
+        fun currentWebViewPackage(): android.content.pm.PackageInfo =
+            currentWebViewPackage(defaultUserAgent(), chromiumFullVersion)
+
+        internal fun currentWebViewPackage(
+            userAgent: String?,
+            chromiumFullVersion: String?,
+        ): android.content.pm.PackageInfo {
+            val (_, fullVersion) = resolveChromiumVersion(userAgent, chromiumFullVersion)
+            return android.content.pm.PackageInfo().also {
+                it.packageName = WEBVIEW_PACKAGE_NAME
+                it.versionName = fullVersion
+                it.applicationInfo =
+                    android.content.pm.ApplicationInfo().apply {
+                        this.packageName = WEBVIEW_PACKAGE_NAME
+                    }
+            }
+        }
+
+        private fun resolveChromiumVersion(
+            userAgent: String?,
+            chromiumFullVersion: String?,
+        ): Pair<String, String> {
+            val major =
+                userAgent?.let { Regex("Chrome/(\\d+)").find(it)?.groupValues?.get(1) }
+                    ?: chromiumFullVersion?.substringBefore('.')?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+                    ?: DEFAULT_CHROMIUM_MAJOR
+            val fullVersion = chromiumFullVersion?.takeIf { it.substringBefore('.') == major } ?: "$major.0.0.0"
+            return major to fullVersion
+        }
+
         /** The client hints of the desktop Chromium that runs [defaultUserAgent], on this OS. */
         fun defaultUserAgentMetadata(): UserAgentMetadata =
             desktopUserAgentMetadata(
@@ -618,11 +650,7 @@ class KcefWebSettings : WebSettings() {
             osArch: String,
             windowsBuild: Int? = null,
         ): UserAgentMetadata {
-            val major =
-                userAgent?.let { Regex("Chrome/(\\d+)").find(it)?.groupValues?.get(1) }
-                    ?: chromiumFullVersion?.substringBefore('.')?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
-                    ?: DEFAULT_CHROMIUM_MAJOR
-            val fullVersion = chromiumFullVersion?.takeIf { it.substringBefore('.') == major } ?: "$major.0.0.0"
+            val (major, fullVersion) = resolveChromiumVersion(userAgent, chromiumFullVersion)
             val seed = major.toInt()
             val greaseBrand =
                 "Not${GREASE_CHARS[seed % GREASE_CHARS.size]}A${GREASE_CHARS[(seed + 1) % GREASE_CHARS.size]}Brand"
@@ -762,6 +790,7 @@ class KcefWebSettings : WebSettings() {
         private val GREASE_CHARS = listOf(" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_")
         private val GREASE_VERSIONS = listOf("8", "99", "24")
         private const val DEFAULT_CHROMIUM_MAJOR = "152"
+        private const val WEBVIEW_PACKAGE_NAME = "com.google.android.webview"
         // ZOUKAN <--
     }
 }
