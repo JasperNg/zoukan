@@ -18,6 +18,7 @@ import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.PreparedStatement
 import java.util.Properties
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,7 +44,7 @@ class DesktopSqliteDriver(
     private val url: String,
     private val properties: Properties,
     private val databaseThread: DatabaseThread?,
-    private val idleCloseMs: Long = 1_000,
+    internal val idleCloseMs: Long = DEFAULT_IDLE_CLOSE_MS,
 ) : JdbcDriver() {
 
     private val transactions = ThreadLocal<Transaction>()
@@ -145,7 +146,10 @@ class DesktopSqliteDriver(
 
     override fun getConnection(): Connection {
         if (databaseThread?.isCurrent() == true) {
-            return kept ?: open().also { kept = it }
+            return kept ?: open().also {
+                kept = it
+                openDrivers += this
+            }
         }
         return connections.get() ?: open().also(connections::set)
     }
@@ -194,6 +198,7 @@ class DesktopSqliteDriver(
         statements.clear()
         val connection = kept ?: return
         kept = null
+        openDrivers -= this
         connection.close()
     }
 
@@ -290,8 +295,20 @@ class DesktopSqliteDriver(
         /** Distinct statements kept per connection; the app has a few hundred queries in all. */
         private const val MAX_STATEMENTS = 256
 
+        /** Default idle timeout before the database thread closes its connection and checkpoints the WAL. */
+        const val DEFAULT_IDLE_CLOSE_MS = 30_000L
+
         /** How often [deferNotifications] tells watched queries about changes. */
         const val NOTIFY_INTERVAL_MS = 2_000L
+
+        private val openDrivers: MutableSet<DesktopSqliteDriver> = ConcurrentHashMap.newKeySet()
+
+        /** Closes any database-thread connections that are still open so their WALs checkpoint before exit. */
+        internal fun closeOpenConnections() {
+            openDrivers.toList().forEach { driver ->
+                runCatching { driver.close() }
+            }
+        }
 
         /**
          * Like SQLDelight's `JdbcSqliteDriver(url, properties, schema)`: creates [schema] in a new
@@ -310,7 +327,7 @@ class DesktopSqliteDriver(
             properties: Properties,
             databaseThread: DatabaseThread?,
             schema: SqlSchema<QueryResult.Value<Unit>>,
-            idleCloseMs: Long = 1_000,
+            idleCloseMs: Long = DEFAULT_IDLE_CLOSE_MS,
             vararg callbacks: AfterVersion,
             beforeMigration: (SqlDriver) -> Unit = {},
         ): DesktopSqliteDriver {

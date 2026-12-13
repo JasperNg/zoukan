@@ -24,6 +24,7 @@ import zoukan.desktop.backup.RestoreGate
 import zoukan.desktop.browser.BrowserWindow
 import zoukan.desktop.browser.JcefRuntime
 import zoukan.desktop.db.DesktopDatabase
+import zoukan.desktop.db.DesktopSqliteDriver
 import zoukan.desktop.library.LibraryCommand
 import zoukan.desktop.secrets.SecretStore
 import zoukan.desktop.ui.runZoukanApp
@@ -71,6 +72,8 @@ internal fun runCliMain(args: Array<String>, run: (Array<String>) -> Int) {
     // AWT event thread the UI runs on. Set before anything touches Dispatchers.Main.
     System.setProperty("kotlinx.coroutines.fast.service.loader", "false")
     val code = run(args)
+    // Close any database connection left open by a command before Chromium cleanup and exit
+    runCatching { DesktopSqliteDriver.closeOpenConnections() }
     // Chromium crashes when it shuts down (at exit) with a browser still open: the quit paths
     // have disposed the built-in browser windows, and this catches anything left over (a CLI
     // command's window). disposePending then does the same for the extension WebView browsers.
@@ -203,24 +206,19 @@ private fun convert(args: List<String>): Int {
     return 0
 }
 
-private fun status(): Int {
-    val lock = lockForDataFolder("status") ?: return 1
-    try {
-        ZoukanRuntime.start()
-        val dirs = ZoukanRuntime.dirs
-        println("Data folder: ${dirs.root}")
-        println("Secret store: ${Injekt.get<SecretStore>().name}")
-        val handler = Injekt.get<DatabaseHandler>()
-        val stores = runBlocking { handler.awaitList { extension_storeQueries.getAll() } }
-        println("Encrypted database: open, key \"${DesktopDatabase.KEY_NAME}\" in the secret store, ${stores.size} extension stores")
-        val manager = Injekt.get<DesktopExtensionManager>()
-        runBlocking { manager.init() }
-        println("Extensions: ${manager.installedExtensionsFlow.value.size} loaded, ${manager.untrustedExtensionsFlow.value.size} untrusted, ${manager.loadErrorsFlow.value.size} failed")
-        println("Sources: ${Injekt.get<SourceManager>().getAll().size}")
-        return 0
-    } finally {
-        lock.close()
-    }
+private fun status(): Int = withDataFolderLock("status") {
+    ZoukanRuntime.start()
+    val dirs = ZoukanRuntime.dirs
+    println("Data folder: ${dirs.root}")
+    println("Secret store: ${Injekt.get<SecretStore>().name}")
+    val handler = Injekt.get<DatabaseHandler>()
+    val stores = runBlocking { handler.awaitList { extension_storeQueries.getAll() } }
+    println("Encrypted database: open, key \"${DesktopDatabase.KEY_NAME}\" in the secret store, ${stores.size} extension stores")
+    val manager = Injekt.get<DesktopExtensionManager>()
+    runBlocking { manager.init() }
+    println("Extensions: ${manager.installedExtensionsFlow.value.size} loaded, ${manager.untrustedExtensionsFlow.value.size} untrusted, ${manager.loadErrorsFlow.value.size} failed")
+    println("Sources: ${Injekt.get<SourceManager>().getAll().size}")
+    0
 }
 
 private fun browser(args: List<String>): Int {
@@ -228,21 +226,18 @@ private fun browser(args: List<String>): Int {
         System.err.println("Usage: zoukan browser <url>")
         return 2
     }
-    val lock = lockForDataFolder(
+    return withDataFolderLock(
         "browser",
         "Use the browser inside the running app, or quit Zoukan and try again.",
-    ) ?: return 1
-    try {
+    ) {
         ZoukanRuntime.start()
         val window = BrowserWindow(url)
         if (!window.open()) {
             System.err.println("The browser could not open (no display, or Chromium failed to start; see the log)")
-            return 1
+            return@withDataFolderLock 1
         }
         window.await(Long.MAX_VALUE)
-        return 0
-    } finally {
-        lock.close()
+        0
     }
 }
 
@@ -252,26 +247,20 @@ private fun backup(args: List<String>): Int {
     val flags = rest.filter { it.startsWith("--") }.toSet()
     val positional = rest.filterNot { it.startsWith("--") }
     return when (sub) {
-        "create" -> {
-            val lock = lockForDataFolder("backup create") ?: return 1
-            try {
-                ZoukanRuntime.start()
-                val file = positional.firstOrNull()?.let(::File)
-                    ?: File(ZoukanRuntime.dirs.backups, DesktopBackups.defaultFileName())
-                val backups = DesktopBackups(ZoukanRuntime.dirs.android)
-                val backup = runBlocking {
-                    backups.create(file, BackupOptions(privateSettings = "--private" in flags))
-                }
-                println("Backed up ${backup.backupManga.size} entries to $file (${file.length()} bytes)")
-                0
-            } finally {
-                lock.close()
+        "create" -> withDataFolderLock("backup create") {
+            ZoukanRuntime.start()
+            val file = positional.firstOrNull()?.let(::File)
+                ?: File(ZoukanRuntime.dirs.backups, DesktopBackups.defaultFileName())
+            val backups = DesktopBackups(ZoukanRuntime.dirs.android)
+            val backup = runBlocking {
+                backups.create(file, BackupOptions(privateSettings = "--private" in flags))
             }
+            println("Backed up ${backup.backupManga.size} entries to $file (${file.length()} bytes)")
+            0
         }
         "restore" -> {
             val file = positional.firstOrNull()?.let(::File) ?: return usage("backup restore <file>")
-            val lock = lockForDataFolder("backup restore") ?: return 1
-            try {
+            withDataFolderLock("backup restore") {
                 ZoukanRuntime.start()
                 val backups = DesktopBackups(ZoukanRuntime.dirs.android)
                 val backup = backups.read(file)
@@ -305,8 +294,6 @@ private fun backup(args: List<String>): Int {
                     errors.forEach { (_, message) -> println("  $message") }
                 }
                 if (errors.isEmpty()) 0 else 1
-            } finally {
-                lock.close()
             }
         }
         else -> usage("backup create|restore ...")
@@ -328,17 +315,37 @@ private fun library(args: List<String>): Int {
             }
         }
     }
-    val lock = lockForDataFolder(
+    return withDataFolderLock(
         "library update",
         "The running app updates the library on its schedule; quit Zoukan to update from the command line.",
-    ) ?: return 1
-    try {
+    ) {
         ZoukanRuntime.start(interactiveBrowser = false)
         // NetworkHelper first, so the cookie store and Chromium hooks are in place
         Injekt.get<NetworkHelper>()
-        return LibraryCommand.run(options)
+        LibraryCommand.run(options)
+    }
+}
+
+private fun withDataFolderLock(
+    command: String,
+    hint: String = "Quit Zoukan and try again.",
+    block: () -> Int,
+): Int = runWithDataFolderLock(acquire = { lockForDataFolder(command, hint) }, block = block)
+
+internal fun runWithDataFolderLock(
+    acquire: () -> AutoCloseable?,
+    closeDb: () -> Unit = { runCatching { DesktopSqliteDriver.closeOpenConnections() } },
+    block: () -> Int,
+): Int {
+    val lock = acquire() ?: return 1
+    return try {
+        block()
     } finally {
-        lock.close()
+        try {
+            closeDb()
+        } finally {
+            lock.close()
+        }
     }
 }
 

@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import tachiyomi.data.AndroidDatabaseHandler
 import tachiyomi.data.Database
+import zoukan.desktop.runWithDataFolderLock
 import zoukan.desktop.secrets.SecretStore
 import zoukan.desktop.testing.Await
 import java.io.File
@@ -216,7 +217,7 @@ class DesktopSqliteDriverTest {
 
     @AfterEach
     fun tearDown() {
-        driver.close()
+        if (::driver.isInitialized) driver.close()
         thread.executor.shutdownNow()
         thread.executor.awaitTermination(5, TimeUnit.SECONDS)
     }
@@ -366,6 +367,72 @@ class DesktopSqliteDriverTest {
 
         handler.await(inTransaction = true) { categoriesQueries.insert("Heard again", 99, 0, 0L) }
         heard.get() shouldBe 3
+    }
+
+    @Test
+    fun `default idleCloseMs is 30 seconds and closeOpenConnections checkpoints WAL on exit`() = runBlocking<Unit> {
+        DesktopSqliteDriver.DEFAULT_IDLE_CLOSE_MS shouldBe 30_000L
+        val defaultDriver = DesktopSqliteDriver.withSchema(
+            url = "jdbc:sqlite:${File(temp, "default.db").absolutePath}",
+            properties = DesktopDatabase.properties(ByteArray(32) { it.toByte() }),
+            databaseThread = thread,
+            schema = Database.Schema,
+        )
+        defaultDriver.idleCloseMs shouldBe 30_000L
+        val dispatcher = thread.executor.asCoroutineDispatcher()
+        val handler = AndroidDatabaseHandler(DesktopDatabase.createDatabase(defaultDriver), defaultDriver, dispatcher, dispatcher)
+        handler.await(inTransaction = true) { categoriesQueries.insert("CliRow", 1, 0, 0L) }
+        val wal = File(temp, "default.db-wal")
+        wal.exists() shouldBe true
+
+        // Assign to driver so @AfterEach still cleans up if anything fails before closeOpenConnections
+        driver = defaultDriver
+        DesktopSqliteDriver.closeOpenConnections()
+
+        wal.exists() shouldBe false
+    }
+
+    @Test
+    fun `runWithDataFolderLock closes the database before releasing the lock on return or failure`() {
+        val events = mutableListOf<String>()
+        val lock = AutoCloseable { events += "unlock" }
+        val code = runWithDataFolderLock(
+            acquire = {
+                events += "lock"
+                lock
+            },
+            closeDb = { events += "closeDb" },
+        ) {
+            events += "work"
+            0
+        }
+        code shouldBe 0
+        events shouldBe listOf("lock", "work", "closeDb", "unlock")
+
+        events.clear()
+        shouldThrow<IllegalStateException> {
+            runWithDataFolderLock(
+                acquire = {
+                    events += "lock"
+                    lock
+                },
+                closeDb = { events += "closeDb" },
+            ) {
+                events += "work"
+                error("boom")
+            }
+        }
+        events shouldBe listOf("lock", "work", "closeDb", "unlock")
+
+        events.clear()
+        runWithDataFolderLock(
+            acquire = { null },
+            closeDb = { events += "closeDb" },
+        ) {
+            events += "work"
+            0
+        } shouldBe 1
+        events shouldBe emptyList()
     }
 }
 
