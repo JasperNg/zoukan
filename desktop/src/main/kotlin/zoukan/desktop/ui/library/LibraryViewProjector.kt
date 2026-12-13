@@ -41,6 +41,7 @@ data class LibraryViewInput(
     val sources: Map<Long, Pair<String, String>> = emptyMap(),
     val trackStatuses: Map<Long, List<TrackStatus>> = emptyMap(),
     val searchResults: Set<Long>? = null,
+    val searchResultsQuery: String? = null,
     val sourceIcons: Map<Long, String> = emptyMap(),
     val stubSources: Set<Long> = emptySet(),
 )
@@ -98,8 +99,9 @@ object LibraryViewProjector {
         val activeCategory = input.selectedCategory?.takeIf { id -> input.settings.categoryTabs && tabs.any { it.id == id } }
         val selectedCategoryModel = input.categories.firstOrNull { it.id == activeCategory }.takeIf { !grouped }
         val effectiveSort = selectedCategoryModel?.takeIf { input.settings.categorized }?.sort ?: input.settings.sort
+        val searchResults = activeSearchResults(input)
         val filtered = inCategory(input.items, activeCategory, grouped, groups).filter {
-            passes(it, input.query, input.searchResults, input.settings, input.tracks, input.downloadCounts, trackFilters)
+            passes(it, input.query, searchResults, input.settings, input.tracks, input.downloadCounts, trackFilters)
         }
         val visible = sorted(filtered, effectiveSort, input.settings, input.tracks).map { lm ->
             val (name, lang) = input.sources[lm.manga.source] ?: ("" to "")
@@ -193,10 +195,14 @@ object LibraryViewProjector {
         trackFilters: TrackFilterSet = TrackFilterSet(input.settings.tracking),
     ): Int {
         val grouped = isGrouped(input.settings)
+        val searchResults = activeSearchResults(input)
         return inCategory(input.items, category, grouped, groups).count {
-            passes(it, input.query, input.searchResults, input.settings, input.tracks, input.downloadCounts, trackFilters)
+            passes(it, input.query, searchResults, input.settings, input.tracks, input.downloadCounts, trackFilters)
         }
     }
+
+    private fun activeSearchResults(input: LibraryViewInput): Set<Long>? =
+        input.searchResults?.takeIf { input.searchResultsQuery == null || input.searchResultsQuery == input.query }
 
     /**
      * What updating [category] updates while the library is grouped, as LibraryUpdateJob's

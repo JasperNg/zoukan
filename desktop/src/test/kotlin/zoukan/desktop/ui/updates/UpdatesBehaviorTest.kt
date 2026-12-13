@@ -17,8 +17,11 @@ import cafe.adriel.voyager.core.model.screenModelScope
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import io.kotest.matchers.shouldBe
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -44,11 +47,15 @@ import tachiyomi.data.updates.UpdatesRepositoryImpl
 import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.chapter.interactor.UpdateChapter
+import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.model.ChapterUpdate
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetCustomMangaInfo
 import tachiyomi.domain.manga.interactor.GetFavorites
 import tachiyomi.domain.manga.interactor.GetManga
+import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.updates.interactor.GetUpdates
+import tachiyomi.domain.updates.model.UpdatesWithRelations
 import tachiyomi.domain.updates.service.UpdatesPreferences
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_mark_as_read
@@ -63,19 +70,27 @@ import zoukan.desktop.db.DesktopDatabase
 import zoukan.desktop.db.DesktopSqliteDriver
 import zoukan.desktop.download.DownloadManager
 import zoukan.desktop.library.LibraryUpdater
+import zoukan.desktop.testing.Await
 import zoukan.desktop.testing.FreshInjekt
+import zoukan.desktop.testing.UserMessages
 import zoukan.desktop.testkit.TestPreferenceStore
 import zoukan.desktop.ui.common.Images
 import zoukan.desktop.ui.e2eEffectContext
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.bookmark
 import zoukan.i18n.desktop.collapse
+import zoukan.i18n.desktop.download_failed
 import zoukan.i18n.desktop.expand
+import zoukan.i18n.desktop.screen_action_failed_bookmark
+import zoukan.i18n.desktop.screen_action_failed_delete_downloads
+import zoukan.i18n.desktop.screen_action_failed_mark_read
 import zoukan.i18n.desktop.select
 import zoukan.i18n.desktop.selected
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Isolated Compose UI test for [UpdatesTab] and [UpdatesScreenModel]:
@@ -248,6 +263,133 @@ class UpdatesBehaviorTest {
                 }
                 waitForIdle()
                 model.state.value.selecting shouldBe false
+            }
+        } finally {
+            model.onDispose()
+            runBlocking {
+                withTimeout(5_000) {
+                    val job = model.screenModelScope.coroutineContext[Job]!!
+                    job.cancelChildren()
+                    job.children.toList().joinAll()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `setRead and setBookmark batch via awaitAll on IO, report failures without clearing selection, and clear on completion`() {
+        val now = System.currentTimeMillis()
+        fun updateRow(mangaId: Long, chapterId: Long) = mockk<UpdatesWithRelations>(relaxed = true) {
+            every { this@mockk.mangaId } returns mangaId
+            every { this@mockk.chapterId } returns chapterId
+            every { this@mockk.sourceId } returns 1L
+            every { this@mockk.dateFetch } returns now
+            every { this@mockk.read } returns false
+        }
+        val rows = listOf(updateRow(10L, 101L), updateRow(10L, 102L))
+        val gate = CompletableDeferred<Unit>()
+        val failUpdate = AtomicBoolean(false)
+        val updateThreads = CopyOnWriteArrayList<String>()
+        val updateChapter = mockk<UpdateChapter> {
+            coEvery { awaitAll(any()) } coAnswers {
+                updateThreads += Thread.currentThread().name
+                gate.await()
+                if (failUpdate.get()) error("db locked")
+            }
+        }
+        val failDownloads = AtomicBoolean(false)
+        val downloadManager = mockk<DownloadManager>(relaxed = true) {
+            every { changes } returns MutableStateFlow(0)
+            every { queue } returns MutableStateFlow(emptyList())
+            every { downloadedIds(any(), any()) } returns emptySet()
+            coEvery { enqueueAll(any()) } coAnswers {
+                updateThreads += Thread.currentThread().name
+                if (failDownloads.get()) error("disk full")
+            }
+            coEvery { delete(any(), any()) } coAnswers {
+                updateThreads += Thread.currentThread().name
+                if (failDownloads.get()) error("drive unplugged")
+            }
+        }
+        val getUpdates = mockk<GetUpdates> {
+            every { subscribe(any(), any(), any(), any(), any()) } returns MutableStateFlow(rows)
+        }
+        val getManga = mockk<GetManga> {
+            coEvery { await(any()) } returns Manga.create().copy(id = 10L, source = 1L, ogTitle = "Alpha")
+        }
+        val getChapter = mockk<GetChapter> {
+            coEvery { await(any()) } answers { Chapter.create().copy(id = firstArg(), mangaId = 10L) }
+        }
+        val model = UpdatesScreenModel(
+            getUpdates = getUpdates,
+            updateChapter = updateChapter,
+            getFavorites = mockk(relaxed = true),
+            getManga = getManga,
+            getChapter = getChapter,
+            downloadManager = downloadManager,
+        )
+
+        try {
+            UserMessages().use { messages ->
+                Await.until("updates loaded", 5_000, { model.state.value }) {
+                    !model.state.value.loading && model.state.value.items.size == 2
+                }
+                model.selectAll()
+                model.state.value.selected shouldBe setOf(101L, 102L)
+
+                // setRead waits for awaitAll to finish before clearing selection
+                model.setRead(rows, true)
+                Await.until("awaitAll started", 5_000) { updateThreads.isNotEmpty() }
+                model.state.value.selected shouldBe setOf(101L, 102L)
+
+                gate.complete(Unit)
+                Await.until("selection cleared after setRead", 5_000) { model.state.value.selected.isEmpty() }
+                coVerify(exactly = 1) {
+                    updateChapter.awaitAll(
+                        listOf(
+                            ChapterUpdate(id = 101L, read = true, lastPageRead = null),
+                            ChapterUpdate(id = 102L, read = true, lastPageRead = null),
+                        ),
+                    )
+                }
+                coVerify(exactly = 0) { updateChapter.await(any()) }
+                updateThreads.all { "DefaultDispatcher-worker" in it } shouldBe true
+
+                // Failure in setBookmark reports via launchReporting and keeps selection
+                failUpdate.set(true)
+                model.selectAll()
+                model.setBookmark(rows, true)
+                messages.awaitToast { it.startsWith(localized(DMR.strings.screen_action_failed_bookmark)) }
+                model.state.value.selected shouldBe setOf(101L, 102L)
+
+                // Failure in setRead reports via launchReporting and keeps selection
+                model.setRead(rows, false)
+                messages.awaitToast { it.startsWith(localized(DMR.strings.screen_action_failed_mark_read)) }
+                model.state.value.selected shouldBe setOf(101L, 102L)
+
+                // Failure in download and deleteDownloads reports via launchReporting and keeps selection
+                failDownloads.set(true)
+                model.download(rows)
+                messages.awaitToast { it.startsWith(localized(DMR.strings.download_failed)) }
+                model.state.value.selected shouldBe setOf(101L, 102L)
+
+                model.deleteDownloads(rows)
+                messages.awaitToast { it.startsWith(localized(DMR.strings.screen_action_failed_delete_downloads)) }
+                model.state.value.selected shouldBe setOf(101L, 102L)
+
+                // Successful download and setBookmark clear selection upon completion
+                failUpdate.set(false)
+                failDownloads.set(false)
+                model.setBookmark(rows, true)
+                Await.until("selection cleared after setBookmark", 5_000) { model.state.value.selected.isEmpty() }
+
+                model.selectAll()
+                model.download(rows)
+                Await.until("selection cleared after download", 5_000) { model.state.value.selected.isEmpty() }
+
+                model.selectAll()
+                model.deleteDownloads(rows)
+                Await.until("selection cleared after deleteDownloads", 5_000) { model.state.value.selected.isEmpty() }
             }
         } finally {
             model.onDispose()

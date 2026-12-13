@@ -277,8 +277,10 @@ class LibraryScreenModel(
         val trackStatuses: Map<Long, List<TrackStatus>> = emptyMap(),
         // ZOUKAN <--
         // SY -->
-        /** The entries that match [query] (SY's library search), null before the first search */
+        /** The entries that match [searchResultsQuery] (SY's library search), null before the first search */
         val searchResults: Set<Long>? = null,
+        /** The query [searchResults] was computed for, so debounce never mixes stale results with a newer query. */
+        val searchResultsQuery: String? = null,
         // SY <--
         // KMK -->
         /** Source id to its extension's icon */
@@ -302,6 +304,7 @@ class LibraryScreenModel(
             sources = sources,
             trackStatuses = trackStatuses,
             searchResults = searchResults,
+            searchResultsQuery = searchResultsQuery,
             sourceIcons = sourceIcons,
             stubSources = stubSources,
         )
@@ -374,6 +377,7 @@ class LibraryScreenModel(
                             sources = input.sources,
                             trackStatuses = input.trackStatuses,
                             searchResults = input.searchResults,
+                            searchResultsQuery = input.searchResultsQuery,
                             sourceIcons = input.sourceIcons,
                             stubSources = input.stubSources,
                             selection = nextSelection,
@@ -430,8 +434,18 @@ class LibraryScreenModel(
                 viewInputs.map { it.tracks }.distinctUntilChanged(),
                 ::Triple,
             ).collectLatest { (query, items, tracks) ->
-                val results = if (query.isBlank()) null else withContext(Dispatchers.IO) { librarySearch.search(items, query, tracks) }
-                viewInputs.update { it.copy(searchResults = results) }
+                if (query.isBlank()) {
+                    viewInputs.update { it.copy(searchResults = null, searchResultsQuery = null) }
+                } else {
+                    val results = withContext(Dispatchers.IO) { librarySearch.search(items, query, tracks) }
+                    viewInputs.update { current ->
+                        if (current.query == query) {
+                            current.copy(searchResults = results, searchResultsQuery = query)
+                        } else {
+                            current
+                        }
+                    }
+                }
             }
         }
         // SY <--
@@ -607,8 +621,13 @@ class LibraryScreenModel(
     fun dismissDialog() = mutableState.update { it.copy(dialog = null) }
 
     fun search(query: String) {
-        mutableState.update { it.copy(query = query) }
-        viewInputs.update { it.copy(query = query) }
+        if (query.isBlank()) {
+            mutableState.update { it.copy(query = query, searchResults = null, searchResultsQuery = null) }
+            viewInputs.update { it.copy(query = query, searchResults = null, searchResultsQuery = null) }
+        } else {
+            mutableState.update { it.copy(query = query) }
+            viewInputs.update { it.copy(query = query) }
+        }
     }
 
     fun selectCategory(id: Long?) {

@@ -697,7 +697,11 @@ class LibraryProjectionAndFilteringTest {
         fun `search results narrow the library once they arrive`() {
             val searching = input(LibraryScreenModel.Settings()).copy(query = "x")
             searching.shown().size shouldBe 4
-            searching.copy(searchResults = setOf(2L)).shown() shouldContainExactly listOf(2L)
+            searching.copy(searchResults = setOf(2L), searchResultsQuery = "x").shown() shouldContainExactly listOf(2L)
+            // Stale results computed for an older query do not filter a newer query
+            searching.copy(query = "y", searchResults = setOf(2L), searchResultsQuery = "x").shown().size shouldBe 4
+            searching.copy(query = "y", searchResults = setOf(2L), searchResultsQuery = "x")
+                .let { LibraryViewProjector.countIn(it, null) } shouldBe 4
         }
 
         @Test

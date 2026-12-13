@@ -142,13 +142,16 @@ import zoukan.i18n.desktop.chapter_subtitle_page
 import zoukan.i18n.desktop.collapse
 import zoukan.i18n.desktop.delete_downloads
 import zoukan.i18n.desktop.deselect
+import zoukan.i18n.desktop.download_failed
 import zoukan.i18n.desktop.expand
 import zoukan.i18n.desktop.new_chapters_in_your_library_from
 import zoukan.i18n.desktop.no_recent_updates_press_refresh_to
 import zoukan.i18n.desktop.no_updates_match_the_filters
 import zoukan.i18n.desktop.open_entry
 import zoukan.i18n.desktop.remove_bookmark
+import zoukan.i18n.desktop.screen_action_failed_bookmark
 import zoukan.i18n.desktop.screen_action_failed_delete_downloads
+import zoukan.i18n.desktop.screen_action_failed_mark_read
 import zoukan.i18n.desktop.select
 import java.time.Instant
 import java.time.LocalDate
@@ -316,23 +319,30 @@ class UpdatesScreenModel(
 
     // ZOUKAN -->
     fun setRead(items: List<UpdatesWithRelations>, read: Boolean) {
-        screenModelScope.launch {
-            items.forEach { item ->
-                updateChapter.await(ChapterUpdate(id = item.chapterId, read = read, lastPageRead = if (read) null else 0L))
+        screenModelScope.launchReporting(
+            failedMessage = { localized(DMR.strings.screen_action_failed_mark_read) },
+            context = Dispatchers.IO,
+        ) {
+            val updates = items.map { item ->
+                ChapterUpdate(id = item.chapterId, read = read, lastPageRead = if (read) null else 0L)
             }
+            updateChapter.awaitAll(updates)
             if (read) {
                 val newlyRead = items.filter { !it.read }.mapNotNull { getChapter.await(it.chapterId) }
                 if (newlyRead.isNotEmpty()) downloadManager.afterMarkedRead(newlyRead)
             }
+            done(items)
         }
-        done(items)
     }
 
     fun setBookmark(items: List<UpdatesWithRelations>, bookmark: Boolean) {
-        screenModelScope.launch {
-            items.forEach { updateChapter.await(ChapterUpdate(id = it.chapterId, bookmark = bookmark)) }
+        screenModelScope.launchReporting(
+            failedMessage = { localized(DMR.strings.screen_action_failed_bookmark) },
+            context = Dispatchers.IO,
+        ) {
+            updateChapter.awaitAll(items.map { ChapterUpdate(id = it.chapterId, bookmark = bookmark) })
+            done(items)
         }
-        done(items)
     }
 
     /** Chapters of [items] with their entry, grouped by entry; local chapters are left out. */
@@ -343,18 +353,24 @@ class UpdatesScreenModel(
         }
 
     fun download(items: List<UpdatesWithRelations>) {
-        screenModelScope.launch {
+        screenModelScope.launchReporting(
+            failedMessage = { localized(DMR.strings.download_failed) },
+            context = Dispatchers.IO,
+        ) {
             downloadManager.enqueueAll(byEntry(items))
+            done(items)
         }
-        done(items)
     }
 
     fun deleteDownloads(items: List<UpdatesWithRelations>) {
-        // A failure (the storage drive unplugged) is shown; the selection is cleared at once, as the other actions here do
-        screenModelScope.launchReporting({ localized(DMR.strings.screen_action_failed_delete_downloads) }) {
+        // A failure (the storage drive unplugged) is shown and keeps the selection, as the other actions here do
+        screenModelScope.launchReporting(
+            failedMessage = { localized(DMR.strings.screen_action_failed_delete_downloads) },
+            context = Dispatchers.IO,
+        ) {
             byEntry(items).forEach { (manga, chapters) -> downloadManager.delete(manga, chapters) }
+            done(items)
         }
-        done(items)
     }
 
     fun cancelDownload(item: UpdatesWithRelations) = downloadManager.cancel(setOf(item.chapterId))
@@ -364,7 +380,10 @@ class UpdatesScreenModel(
      * the selection (its row's buttons or context menu) leaves the selection as it was.
      */
     private fun done(items: List<UpdatesWithRelations>) {
-        if (items.mapTo(HashSet()) { it.chapterId } == state.value.selected) clearSelection()
+        val actionIds = items.mapTo(HashSet()) { it.chapterId }
+        mutableState.update { state ->
+            if (actionIds == state.selected) state.copy(selected = ListSelection(state.selected).clear().ids) else state
+        }
     }
 
     /**

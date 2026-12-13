@@ -26,6 +26,7 @@ import io.kotest.matchers.shouldNotBe
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -339,6 +340,49 @@ class LibrarySelectionAndStateTest {
                 model.state.value.searchResults == setOf(3L) && model.state.value.visible.map { it.id } == listOf(3L)
             }
             model.state.value.visible.map { it.id } shouldBe listOf(3L)
+        }
+
+        @Test
+        fun `blank search clears searchResults immediately and newer queries ignore stale debounced IDs`() {
+            val betaGate = CompletableDeferred<Set<Long>>()
+            val search = mockk<LibrarySearch> {
+                coEvery { search(any(), eq("alpha"), any()) } returns setOf(1L)
+                coEvery { search(any(), eq("beta"), any()) } coAnswers { betaGate.await() }
+            }
+            val model = newModel(librarySearch = search)
+            Await.until("initial projection", 5_000, { model.state.value }) {
+                !model.state.value.loading && model.state.value.visible.size == 5000
+            }
+
+            // First query resolves to id 1
+            model.search("alpha")
+            Await.until("alpha search resolved", 5_000, { model.state.value }) {
+                model.state.value.searchResults == setOf(1L) &&
+                    model.state.value.searchResultsQuery == "alpha" &&
+                    model.state.value.visible.map { it.id } == listOf(1L)
+            }
+
+            // Switching to "beta" while search is debounced/in-flight must NOT filter "beta" with "alpha"'s setOf(1L)
+            model.search("beta")
+            Await.until("beta query projected without stale filter", 5_000, { model.state.value }) {
+                model.state.value.query == "beta" && model.state.value.visible.size == 5000
+            }
+
+            betaGate.complete(setOf(2L))
+            Await.until("beta search resolved", 5_000, { model.state.value }) {
+                model.state.value.searchResults == setOf(2L) &&
+                    model.state.value.searchResultsQuery == "beta" &&
+                    model.state.value.visible.map { it.id } == listOf(2L)
+            }
+
+            // Clearing to blank clears searchResults immediately, before the 250ms debounce elapses
+            model.search("")
+            model.state.value.query shouldBe ""
+            model.state.value.searchResults shouldBe null
+            model.state.value.searchResultsQuery shouldBe null
+            Await.until("cleared query restores all items", 5_000, { model.state.value }) {
+                model.state.value.visible.size == 5000
+            }
         }
     }
 
