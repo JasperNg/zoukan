@@ -26,6 +26,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -982,7 +983,7 @@ class UpdatesInstallTest {
             Updates.install(
                 file = file,
                 platform = Platform.WINDOWS,
-                launch = { cmd -> events += "launch:${File(cmd.first()).name}" },
+                launch = { cmd -> events += "launch:${cmd.first().substringAfterLast('\\').substringAfterLast('/')}" },
                 prepareExit = { events += "prepareExit" },
                 quit = { events += "quit" },
             )
@@ -1029,5 +1030,138 @@ class UpdatesInstallTest {
             )
         }
         events.shouldBeEmpty()
+    }
+
+    @Test
+    fun `Windows install still quits if launching msiexec fails after prepareExit`() {
+        val key = TestReleaseKey()
+        val name = "Zoukan-2.1.0.msi"
+        val installer = ByteArray(1024) { it.toByte() }
+        val file = File(temp, name).apply { writeBytes(installer) }
+        File(temp, "$name.sig").writeBytes(key.sign(name, installer))
+        Updates.releaseSignatureForTests = key.verifier
+        val events = mutableListOf<String>()
+        try {
+            shouldThrow<IOException> {
+                Updates.install(
+                    file = file,
+                    platform = Platform.WINDOWS,
+                    launch = { throw IOException("msiexec failed") },
+                    prepareExit = { events += "prepareExit" },
+                    quit = { events += "quit" },
+                )
+            }
+            events shouldBe listOf("prepareExit", "quit")
+            Updates.installing.value shouldBe false
+        } finally {
+            Updates.releaseSignatureForTests = null
+        }
+    }
+
+    @Test
+    fun `Windows install still quits if prepareExit throws`() {
+        val key = TestReleaseKey()
+        val name = "Zoukan-2.1.0.msi"
+        val installer = ByteArray(1024) { it.toByte() }
+        val file = File(temp, name).apply { writeBytes(installer) }
+        File(temp, "$name.sig").writeBytes(key.sign(name, installer))
+        Updates.releaseSignatureForTests = key.verifier
+        val events = mutableListOf<String>()
+        try {
+            shouldThrow<IllegalStateException> {
+                Updates.install(
+                    file = file,
+                    platform = Platform.WINDOWS,
+                    launch = { cmd -> events += "launch:${cmd.first().substringAfterLast('\\').substringAfterLast('/')}" },
+                    prepareExit = {
+                        events += "prepareExit"
+                        error("shutdown failed")
+                    },
+                    quit = { events += "quit" },
+                )
+            }
+            events shouldBe listOf("prepareExit", "quit")
+            Updates.installing.value shouldBe false
+        } finally {
+            Updates.releaseSignatureForTests = null
+        }
+    }
+
+    @Test
+    fun `Windows install propagates fatal Error without calling quit`() {
+        val key = TestReleaseKey()
+        val name = "Zoukan-2.1.0.msi"
+        val installer = ByteArray(1024) { it.toByte() }
+        val file = File(temp, name).apply { writeBytes(installer) }
+        File(temp, "$name.sig").writeBytes(key.sign(name, installer))
+        Updates.releaseSignatureForTests = key.verifier
+        val events = mutableListOf<String>()
+        try {
+            shouldThrow<OutOfMemoryError> {
+                Updates.install(
+                    file = file,
+                    platform = Platform.WINDOWS,
+                    launch = { throw OutOfMemoryError("boom") },
+                    prepareExit = { events += "prepareExit" },
+                    quit = { events += "quit" },
+                )
+            }
+            events shouldBe listOf("prepareExit")
+            Updates.installing.value shouldBe false
+        } finally {
+            Updates.releaseSignatureForTests = null
+        }
+    }
+
+    @Test
+    fun `Windows install quits on non-fatal Error after prepareExit`() {
+        val key = TestReleaseKey()
+        val name = "Zoukan-2.1.0.msi"
+        val installer = ByteArray(1024) { it.toByte() }
+        val file = File(temp, name).apply { writeBytes(installer) }
+        File(temp, "$name.sig").writeBytes(key.sign(name, installer))
+        Updates.releaseSignatureForTests = key.verifier
+        val events = mutableListOf<String>()
+        try {
+            shouldThrow<java.awt.AWTError> {
+                Updates.install(
+                    file = file,
+                    platform = Platform.WINDOWS,
+                    launch = { throw java.awt.AWTError("awt") },
+                    prepareExit = { events += "prepareExit" },
+                    quit = { events += "quit" },
+                )
+            }
+            events shouldBe listOf("prepareExit", "quit")
+            Updates.installing.value shouldBe false
+        } finally {
+            Updates.releaseSignatureForTests = null
+        }
+    }
+
+    @Test
+    fun `Windows install propagates CancellationException without calling quit`() {
+        val key = TestReleaseKey()
+        val name = "Zoukan-2.1.0.msi"
+        val installer = ByteArray(1024) { it.toByte() }
+        val file = File(temp, name).apply { writeBytes(installer) }
+        File(temp, "$name.sig").writeBytes(key.sign(name, installer))
+        Updates.releaseSignatureForTests = key.verifier
+        val events = mutableListOf<String>()
+        try {
+            shouldThrow<CancellationException> {
+                Updates.install(
+                    file = file,
+                    platform = Platform.WINDOWS,
+                    launch = { throw CancellationException("cancelled") },
+                    prepareExit = { events += "prepareExit" },
+                    quit = { events += "quit" },
+                )
+            }
+            events shouldBe listOf("prepareExit")
+            Updates.installing.value shouldBe false
+        } finally {
+            Updates.releaseSignatureForTests = null
+        }
     }
 }

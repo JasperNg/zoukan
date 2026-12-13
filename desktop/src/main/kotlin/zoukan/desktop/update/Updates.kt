@@ -1,6 +1,7 @@
 package zoukan.desktop.update
 
 import eu.kanade.tachiyomi.network.NetworkHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -17,6 +18,7 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.update_check_notification_update_available
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import xyz.nulldev.androidcompat.util.rethrowIfFatal
 import zoukan.desktop.Platform
 import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.app.AppVersion
@@ -255,9 +257,26 @@ object Updates {
             }
             (releaseSignature.verify(copy, sigFile) as? InstallerSignature.Verdict.Rejected)?.let { reject(it.reason) }
             (signature.verify(copy) as? InstallerSignature.Verdict.Rejected)?.let { reject(it.reason) }
-            if (platform == Platform.WINDOWS) prepareExit()
-            installerCommand(platform, copy)?.let(launch)
-            if (platform == Platform.WINDOWS) quit()
+            if (platform == Platform.WINDOWS) {
+                val command = installerCommand(platform, copy)
+                try {
+                    prepareExit()
+                    command?.let(launch)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    e.rethrowIfFatal()
+                    try {
+                        runCatching { logcat(LogPriority.ERROR, e) { "Could not start update installer after shutdown; exiting" } }
+                    } finally {
+                        quit()
+                    }
+                    throw e
+                }
+                quit()
+            } else {
+                installerCommand(platform, copy)?.let(launch)
+            }
         } finally {
             _installing.value = false
         }
