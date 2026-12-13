@@ -33,6 +33,7 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
+import io.mockk.mockk
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -45,6 +46,7 @@ import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import org.cef.CefApp
 import org.cef.CefSettings
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assumptions.assumeTrue
@@ -55,6 +57,7 @@ import xyz.nulldev.androidcompat.webkit.CefHelper
 import xyz.nulldev.androidcompat.webkit.KcefWebSettings
 import xyz.nulldev.androidcompat.webkit.KcefWebSettings.UserAgentBrandVersion
 import zoukan.desktop.browser.ChromiumNatives.forDownload
+import zoukan.desktop.testing.Await
 import zoukan.desktop.testing.FileSystemSandbox
 import zoukan.i18n.desktop.browser_data_not_all_cleared
 import zoukan.i18n.desktop.could_not_be_checked_and_was_not_cleared
@@ -65,6 +68,7 @@ import java.net.UnknownHostException
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
 
 /** JCEF settings, quit hooks, EDT startup safety, and Chromium DoH Local State configuration; no Chromium runs in these tests. */
@@ -160,6 +164,108 @@ class JcefRuntimeAndSettingsTest {
             CefHelper.cefApp.value = Result.failure(IllegalStateException("test over"))
             done.await(5, TimeUnit.SECONDS)
             CefHelper.cefApp.value = Result.success(null)
+        }
+    }
+
+    @Test
+    fun `awaitApp times out instead of hanging when Chromium never initializes`() {
+        val previousRequestStart = CefHelper.requestStart
+        try {
+            CefHelper.requestStart = {}
+            CefHelper.cefApp.value = Result.success(null)
+            val started = System.nanoTime()
+            JcefRuntime.awaitApp(timeoutMs = 50) shouldBe null
+            (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 2_000L) shouldBe true
+        } finally {
+            CefHelper.requestStart = previousRequestStart
+            JcefRuntime.resetStartStateForTest()
+        }
+    }
+
+    @Test
+    fun `a failed start publishes its failure before allowing a retry`() {
+        val previousRequestStart = CefHelper.requestStart
+        try {
+            CefHelper.requestStart = {}
+            repeat(25) {
+                JcefRuntime.resetStartStateForTest()
+                val app = mockk<CefApp>()
+                val attempt1Entered = CountDownLatch(1)
+                val attempt2Entered = CountDownLatch(1)
+                val releaseAttempt2 = CountDownLatch(1)
+                try {
+                    JcefRuntime.requestStartWith {
+                        attempt1Entered.countDown()
+                        error("offline")
+                    }
+                    attempt1Entered.await(5, TimeUnit.SECONDS) shouldBe true
+                    Await.until("retry flag to reset after failure") { !JcefRuntime.isStartRequested() }
+                    // Failure must already be visible before requested becomes false
+                    CefHelper.cefApp.value.isFailure shouldBe true
+
+                    JcefRuntime.requestStartWith {
+                        attempt2Entered.countDown()
+                        releaseAttempt2.await(5, TimeUnit.SECONDS)
+                        app
+                    }
+                    attempt2Entered.await(5, TimeUnit.SECONDS) shouldBe true
+                    // Attempt 1's stale failure cannot overwrite Attempt 2's pending reset
+                    CefHelper.cefApp.value shouldBe Result.success(null)
+                } finally {
+                    releaseAttempt2.countDown()
+                }
+                Await.until("second attempt to publish CefApp") { CefHelper.cefApp.value.getOrNull() === app }
+            }
+        } finally {
+            CefHelper.requestStart = previousRequestStart
+            JcefRuntime.resetStartStateForTest()
+        }
+    }
+
+    @Test
+    fun `concurrent callers retrying after a failure wait for the retry instead of failing on the stale error`() {
+        val previousRequestStart = CefHelper.requestStart
+        val app = mockk<CefApp>()
+        val starterEntered = CountDownLatch(1)
+        val releaseStarter = CountDownLatch(1)
+        val startGate = CountDownLatch(1)
+        val result1 = AtomicReference<CefApp?>(null)
+        val result2 = AtomicReference<CefApp?>(null)
+        val caller1 = Thread {
+            startGate.await(5, TimeUnit.SECONDS)
+            result1.set(JcefRuntime.awaitApp(timeoutMs = 5_000))
+        }
+        val caller2 = Thread {
+            startGate.await(5, TimeUnit.SECONDS)
+            result2.set(JcefRuntime.awaitApp(timeoutMs = 5_000))
+        }
+        try {
+            JcefRuntime.resetStartStateForTest()
+            CefHelper.cefApp.value = Result.failure(IllegalStateException("previous failure"))
+            CefHelper.requestStart = {
+                JcefRuntime.requestStartWith {
+                    starterEntered.countDown()
+                    releaseStarter.await(5, TimeUnit.SECONDS)
+                    app
+                }
+            }
+            caller1.start()
+            caller2.start()
+            startGate.countDown()
+
+            starterEntered.await(5, TimeUnit.SECONDS) shouldBe true
+            releaseStarter.countDown()
+            caller1.join(5_000)
+            caller2.join(5_000)
+            result1.get() shouldBe app
+            result2.get() shouldBe app
+        } finally {
+            startGate.countDown()
+            releaseStarter.countDown()
+            caller1.join(5_000)
+            caller2.join(5_000)
+            CefHelper.requestStart = previousRequestStart
+            JcefRuntime.resetStartStateForTest()
         }
     }
 

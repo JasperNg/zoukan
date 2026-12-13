@@ -6,6 +6,7 @@ import eu.kanade.tachiyomi.network.dohProviderHostResolverRule
 import eu.kanade.tachiyomi.network.interceptor.DesktopBrowser
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import me.friwi.jcefmaven.CefAppBuilder
 import me.friwi.jcefmaven.CefBuildInfo
@@ -35,6 +36,7 @@ import kotlin.concurrent.thread
  */
 object JcefRuntime {
     private val requested = AtomicBoolean(false)
+    private val startLock = Any()
 
     // Whether this process started Chromium on the data folder (see cleanProfileAtQuit)
     private val started = AtomicBoolean(false)
@@ -129,10 +131,13 @@ object JcefRuntime {
     private const val DEFAULT_CHROME_MAJOR = "152"
 
     /**
-     * The app, starting Chromium if needed. Blocks until Chromium is ready, so never call it on the
-     * AWT thread: there it returns null at once (Chromium's start needs that thread).
+     * The app, starting Chromium if needed. Blocks at most [CefHelper.START_TIMEOUT_MS] until
+     * Chromium is ready, so never call it on the AWT thread: there it returns null at once
+     * (Chromium's start needs that thread).
      */
-    fun app(): CefApp? {
+    fun app(): CefApp? = awaitApp(CefHelper.START_TIMEOUT_MS)
+
+    internal fun awaitApp(timeoutMs: Long): CefApp? {
         if (EventQueue.isDispatchThread()) {
             logcat(LogPriority.ERROR, IllegalStateException("Chromium was asked for on the UI thread")) {
                 "Chromium is not available on the UI thread; call it from a background thread"
@@ -140,21 +145,38 @@ object JcefRuntime {
             return null
         }
         return runCatching {
-            runBlocking { CefHelper.waitForInit().first() }
+            runBlocking {
+                withTimeoutOrNull(timeoutMs) { CefHelper.waitForInit().first() }
+            }.also {
+                if (it == null) logcat(LogPriority.ERROR) { "Chromium did not start in time; it may still be downloading" }
+            }
         }.onFailure { logcat(LogPriority.ERROR, it) { "Chromium is not available" } }.getOrNull()
     }
 
-    private fun requestStart() {
-        if (!requested.compareAndSet(false, true)) return
-        // Clears an earlier failure, so callers wait for this attempt instead of failing at once
-        CefHelper.cefApp.value = Result.success(null)
+    private fun requestStart() = requestStartWith(::start)
+
+    internal fun requestStartWith(starter: () -> CefApp) {
+        synchronized(startLock) {
+            if (!requested.compareAndSet(false, true)) return
+            // Clears an earlier failure, so callers wait for this attempt instead of failing at once
+            CefHelper.cefApp.value = Result.success(null)
+        }
         thread(name = "jcef-start", isDaemon = true) {
-            val result = runCatching { start() }
+            val result = runCatching { starter() }
                 .onFailure { logcat(LogPriority.ERROR, it) { "Starting Chromium failed" } }
-            // A failed start (offline while downloading Chromium, say) is tried again by the next
-            // caller, instead of leaving the browser unavailable until the app restarts
-            if (result.isFailure) requested.set(false)
+            // Publish the result before allowing a retry so a new attempt's reset to
+            // Result.success(null) cannot be overwritten by a stale Result.failure
             CefHelper.cefApp.value = result
+            if (result.isFailure) requested.set(false)
+        }
+    }
+
+    internal fun isStartRequested(): Boolean = requested.get()
+
+    internal fun resetStartStateForTest() {
+        synchronized(startLock) {
+            requested.set(false)
+            CefHelper.cefApp.value = Result.success(null)
         }
     }
 
