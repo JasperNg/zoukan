@@ -40,6 +40,7 @@ import zoukan.desktop.backup.SnapshotReason
 import zoukan.desktop.compat.localized
 import zoukan.desktop.domain.RefreshManga
 import zoukan.desktop.migration.MigrateManga
+import zoukan.desktop.ui.browse.withSourceTimeout
 import zoukan.desktop.ui.common.snapshotFailedPrompt
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -65,6 +66,7 @@ class MigrationListScreenModel(
     // ZOUKAN -->
     private val safetySnapshot: SafetySnapshot = SafetySnapshot.forApp(),
     private val snapshotPrompt: SnapshotFailedPrompt = SnapshotFailedPrompt { snapshotFailedPrompt.continueWithout(it) },
+    private val sourceTimeoutMillis: Long = 60_000L,
     // ZOUKAN <--
 ) : StateScreenModel<MigrationListScreenModel.State>(State()) {
 
@@ -204,9 +206,9 @@ class MigrationListScreenModel(
         pickJobs.remove(mangaId)?.cancel()
     }
 
-    private fun removeItem(mangaId: Long) {
+    private fun removeItem(mangaId: Long, closeIfEmpty: Boolean = true) {
         val items = mutableState.updateAndGet { s -> s.copy(items = s.items.filterNot { it.manga.id == mangaId }) }.items
-        if (items.isEmpty()) _effects.trySend(Effect.Close)
+        if (closeIfEmpty && items.isEmpty() && migrateJob?.isActive != true) _effects.trySend(Effect.Close)
     }
 
     private suspend fun runSearches(ids: List<Long>) = coroutineScope {
@@ -275,10 +277,12 @@ class MigrationListScreenModel(
     }
 
     private suspend fun searchSource(manga: Manga, source: Source): Pair<Manga, ChapterInfo>? = try {
-        val result = if (deepSearchMode) {
-            smartSearchEngine.deepSearch(source, manga.title)
-        } else {
-            smartSearchEngine.regularSearch(source, manga.title)
+        val result = withSourceTimeout(sourceTimeoutMillis) {
+            if (deepSearchMode) {
+                smartSearchEngine.deepSearch(source, manga.title)
+            } else {
+                smartSearchEngine.regularSearch(source, manga.title)
+            }
         }
         if (result == null || (result.url == manga.url && source.id == manga.source)) {
             null
@@ -398,7 +402,7 @@ class MigrationListScreenModel(
                             migrateManga(item.manga, target, replace)
                             migrated++
                             // Done ones leave the list, so a Migrate after Cancel does not repeat them
-                            removeItem(item.manga.id)
+                            removeItem(item.manga.id, closeIfEmpty = false)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -414,7 +418,7 @@ class MigrationListScreenModel(
                 migrateJob = null
                 // The summary (also after a cancel) comes before the close, so the screen shows it, then closes
                 _effects.trySend(Effect.Done(copy = !replace, migrated = migrated, failed = failed))
-                if (completed) _effects.trySend(Effect.Close)
+                if (completed && failed == 0 && state.value.items.isEmpty()) _effects.trySend(Effect.Close)
             }
         }
     }
