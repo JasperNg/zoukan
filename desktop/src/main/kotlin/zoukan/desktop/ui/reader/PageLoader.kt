@@ -257,6 +257,8 @@ internal class PageLoader(
         val job = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
             val self = coroutineContext.job
             fun owns() = page.loader === self
+            var decoded: PageImage? = null
+            var stored = false
             try {
                 val bytes = page.bytes
                     ?: (localFormat?.page(index) ?: downloads.withPermit { fetchOnlinePage(httpSource!!, page.page) })
@@ -265,16 +267,19 @@ internal class PageLoader(
                 val maxWidth = if (widthPx > 0) (widthPx * PageZoom.MAX_ZOOM).toInt() else null
                 // Interruptible: a load cancelled while it waits at PageImage's decode gate leaves
                 // the queue instead of decoding a page nobody waits for
-                val image = decodes.withPermit { runInterruptible { decodeImage(bytes, cropBorders(), maxWidth) } }
+                val image = decodes.withPermit {
+                    runInterruptible {
+                        decodeImage(bytes, cropBorders(), maxWidth).also { decoded = it }
+                    }
+                }
                 if (disposed || !isActive || !owns()) {
-                    image.release()
                     ensureActive()
                     return@launch
                 }
                 if (image.width > image.height) {
                     onWidePage(index, page)
                 }
-                val stored = synchronized(disposeLock) {
+                stored = synchronized(disposeLock) {
                     if (disposed || !isActive || !owns()) {
                         false
                     } else {
@@ -282,9 +287,6 @@ internal class PageLoader(
                         page.setState(ReaderPage.State.Ready(image))
                         true
                     }
-                }
-                if (!stored) {
-                    image.release()
                 }
             } catch (e: CancellationException) {
                 // A newer load (Boost page) owns the page now, and its state is not this load's to reset
@@ -310,6 +312,8 @@ internal class PageLoader(
                         loadPage(index, retry = true, attempt = 1)
                     }
                 }
+            } finally {
+                if (!stored) decoded?.release()
             }
         }
         page.loader = job
