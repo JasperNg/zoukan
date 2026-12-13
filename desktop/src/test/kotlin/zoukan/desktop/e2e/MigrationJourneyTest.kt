@@ -138,6 +138,9 @@ class MigrationJourneyTest {
                     // One safety backup for the batch, in the data folder, before anything moved
                     zoukan.desktop.backup.SafetySnapshot.folder(dirs).listFiles().orEmpty()
                         .count { it.name.startsWith("safety_migration_") } shouldBe 1
+                    // Unmatched Bravo remains in the migration list so the user can inspect or manually search it
+                    waitFor(hasText("No alternatives found"))
+                    runOnUiThread { navigator?.popUntilRoot() }
                     waitOrDump("for the library to list both entries", 10_000) {
                         onAllNodesWithTag("manga-item").fetchSemanticsNodes().size == 2
                     }
