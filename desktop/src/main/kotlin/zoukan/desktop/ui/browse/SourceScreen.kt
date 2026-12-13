@@ -13,7 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckBox
@@ -42,15 +42,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
@@ -144,6 +150,9 @@ data class SourceScreen(
         // ZOUKAN <--
         val source = model.source
         var searchText by rememberSaveable { mutableStateOf(query.orEmpty()) }
+        LaunchedEffect(state.listing) {
+            searchText = (state.listing as? SourceScreenModel.Listing.Search)?.query.orEmpty()
+        }
         var showFilters by rememberSaveable { mutableStateOf(false) }
         // ZOUKAN -->
         val bulk = remember { BulkFavorite() }
@@ -289,6 +298,7 @@ data class SourceScreen(
                     FilterPanel(
                         model,
                         state.filterVersion,
+                        onApplyFilters = { model.applyFilters(searchText) },
                         // ZOUKAN -->
                         // MangaDex's Random and Follows, as Android's MangaDexFilterHeader
                         openMangaDexRandom = if (source.isMdBasedSource()) {
@@ -310,12 +320,13 @@ data class SourceScreen(
 }
 
 @Composable
-private fun FilterPanel(
+internal fun FilterPanel(
     model: SourceScreenModel,
     version: Int,
+    onApplyFilters: () -> Unit = { model.applyFilters() },
     // ZOUKAN -->
-    openMangaDexRandom: (() -> Unit)?,
-    openMangaDexFollows: (() -> Unit)?,
+    openMangaDexRandom: (() -> Unit)? = null,
+    openMangaDexFollows: (() -> Unit)? = null,
     // ZOUKAN <--
 ) {
     Column(Modifier.width(340.dp).fillMaxHeight()) {
@@ -341,15 +352,17 @@ private fun FilterPanel(
             }
             // ZOUKAN <--
             Spacer(Modifier.weight(1f))
-            Button(onClick = model::applyFilters) { Text(localized(MR.strings.action_filter)) }
+            Button(onClick = onApplyFilters) { Text(localized(MR.strings.action_filter)) }
         }
         HorizontalDivider()
         // SY: "Expand all search filters by default" opens the sort and group filters
         val startExpanded = remember { Injekt.get<UiPreferences>().expandFilters().get() }
+        // FilterList.equals always returns false, so key by instance identity instead of FilterList.equals
+        val expandedStates = remember(IdentityKey(model.filters)) { mutableStateMapOf<Any, Boolean>() }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
             // ZOUKAN -->
             if (openMangaDexRandom != null && openMangaDexFollows != null) {
-                item {
+                item(key = "mangadex-header") {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         TextButton(onClick = openMangaDexRandom) { Text(localized(SYMR.strings.random)) }
                         TextButton(onClick = openMangaDexFollows) { Text(localized(SYMR.strings.mangadex_follows)) }
@@ -357,15 +370,47 @@ private fun FilterPanel(
                 }
             }
             // ZOUKAN <--
-            items(model.filters.toList()) { filter -> FilterItem(filter, version, model::filtersChanged, startExpanded) }
+            itemsIndexed(model.filters.toList(), key = { i, _ -> i }) { i, filter ->
+                FilterItem(
+                    filter = filter,
+                    version = version,
+                    onChange = model::filtersChanged,
+                    startExpanded = startExpanded,
+                    itemKey = i,
+                    expandedStates = expandedStates,
+                    onApply = onApplyFilters,
+                )
+            }
         }
+    }
+}
+
+private class IdentityKey(val value: Any?) {
+    override fun equals(other: Any?): Boolean = other is IdentityKey && value === other.value
+    override fun hashCode(): Int = System.identityHashCode(value)
+}
+
+private fun Modifier.submitOnEnter(onApply: () -> Unit): Modifier = onPreviewKeyEvent { event ->
+    if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+        onApply()
+        true
+    } else {
+        false
     }
 }
 
 // [version] changes whenever a filter's state does: Filter.state is not Compose state, so the
 // parameter is what makes the items redraw
 @Composable
-private fun FilterItem(filter: Filter<*>, version: Int, onChange: () -> Unit, startExpanded: Boolean) {
+private fun FilterItem(
+    filter: Filter<*>,
+    version: Int,
+    onChange: () -> Unit,
+    startExpanded: Boolean,
+    itemKey: Any,
+    expandedStates: MutableMap<Any, Boolean>,
+    onApply: () -> Unit,
+) {
     when (filter) {
         is Filter.Header -> Text(
             filter.name,
@@ -421,7 +466,7 @@ private fun FilterItem(filter: Filter<*>, version: Int, onChange: () -> Unit, st
             },
             label = { Text(filter.name) },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).submitOnEnter(onApply),
         )
         is Filter.Select<*> -> {
             var open by remember { mutableStateOf(false) }
@@ -445,8 +490,8 @@ private fun FilterItem(filter: Filter<*>, version: Int, onChange: () -> Unit, st
             }
         }
         is Filter.Sort -> {
-            var expanded by remember { mutableStateOf(startExpanded) }
-            GroupHeader(filter.name, expanded) { expanded = !expanded }
+            val expanded = expandedStates[itemKey] ?: startExpanded
+            GroupHeader(filter.name, expanded) { expandedStates[itemKey] = !expanded }
             if (expanded) {
                 filter.values.forEachIndexed { i, value ->
                     val selection = filter.state
@@ -472,11 +517,21 @@ private fun FilterItem(filter: Filter<*>, version: Int, onChange: () -> Unit, st
             }
         }
         is Filter.Group<*> -> {
-            var expanded by remember { mutableStateOf(startExpanded) }
-            GroupHeader(filter.name, expanded) { expanded = !expanded }
+            val expanded = expandedStates[itemKey] ?: startExpanded
+            GroupHeader(filter.name, expanded) { expandedStates[itemKey] = !expanded }
             if (expanded) {
                 Column(Modifier.padding(start = 16.dp)) {
-                    filter.state.filterIsInstance<Filter<*>>().forEach { FilterItem(it, version, onChange, startExpanded) }
+                    filter.state.filterIsInstance<Filter<*>>().forEachIndexed { childIndex, child ->
+                        FilterItem(
+                            filter = child,
+                            version = version,
+                            onChange = onChange,
+                            startExpanded = startExpanded,
+                            itemKey = "$itemKey-$childIndex",
+                            expandedStates = expandedStates,
+                            onApply = onApply,
+                        )
+                    }
                 }
             }
         }
@@ -488,7 +543,7 @@ private fun FilterItem(filter: Filter<*>, version: Int, onChange: () -> Unit, st
             },
             label = { Text(filter.name) },
             placeholder = { Text(filter.hint) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).submitOnEnter(onApply),
         )
     }
 }

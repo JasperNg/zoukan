@@ -203,9 +203,8 @@ class SourceScreenModel(
         filtersChanged()
     }
 
-    fun applyFilters() {
-        val query = (state.value.listing as? Listing.Search)?.query.orEmpty()
-        setListing(Listing.Search(query))
+    fun applyFilters(query: String = (state.value.listing as? Listing.Search)?.query.orEmpty()) {
+        setListing(Listing.Search(query.trim()))
     }
 
     // ZOUKAN -->
