@@ -5,6 +5,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import exh.source.MERGED_SOURCE_ID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -126,6 +127,12 @@ class DownloadManager(
      */
     private val lock = Any()
     private var job: Job? = null
+    private var wakeup: CompletableDeferred<Unit>? = null
+
+    private fun wakeWorkersLocked() {
+        wakeup?.complete(Unit)
+        wakeup = null
+    }
 
     internal var folderOps = DownloadFolderOps(
         paths = paths,
@@ -510,7 +517,7 @@ class DownloadManager(
         }
         if (added.isEmpty()) return
         store.save()
-        if (start) start()
+        if (start) start() else synchronized(lock) { wakeWorkersLocked() }
     }
 
     /**
@@ -527,7 +534,10 @@ class DownloadManager(
             it.error = null
             it.state.value = Download.State.QUEUED
         }
-        if (job != null) return
+        if (job != null) {
+            wakeWorkersLocked()
+            return
+        }
         if (_queue.value.none { it.state.value == Download.State.QUEUED }) return
         // A paused run may still be finishing a file; the new one waits, so the two never write
         // the same chapter
@@ -542,6 +552,7 @@ class DownloadManager(
                     if (job === self) {
                         job = null
                         _running.value = false
+                        wakeWorkersLocked()
                     }
                 }
             }
@@ -556,6 +567,7 @@ class DownloadManager(
             val current = job ?: return
             job = null
             _running.value = false
+            wakeWorkersLocked()
             cleanup.cancelAndTrack(current)
             _queue.value.filter { it.state.value == Download.State.DOWNLOADING }.forEach { it.state.value = Download.State.QUEUED }
         }
@@ -593,22 +605,31 @@ class DownloadManager(
 
     /** Moves a queued download to the front. */
     fun moveToTop(download: Download) {
-        // A download that finished meanwhile is not put back
-        _queue.update { q -> if (download in q) listOf(download) + (q - download) else q }
+        synchronized(lock) {
+            // A download that finished meanwhile is not put back
+            _queue.update { q -> if (download in q) listOf(download) + (q - download) else q }
+            wakeWorkersLocked()
+        }
         store.save()
     }
 
     /** Moves a queued download to the end. */
     fun moveToBottom(download: Download) {
-        _queue.update { q -> if (download in q) (q - download) + download else q }
+        synchronized(lock) {
+            _queue.update { q -> if (download in q) (q - download) + download else q }
+            wakeWorkersLocked()
+        }
         store.save()
     }
 
     /** Moves every queued chapter of [mangaId] to the front or the end, in their order, as Android's "Move series to top". */
     fun moveSeries(mangaId: Long, toTop: Boolean) {
-        _queue.update { q ->
-            val (series, others) = q.partition { it.manga.id == mangaId }
-            if (toTop) series + others else others + series
+        synchronized(lock) {
+            _queue.update { q ->
+                val (series, others) = q.partition { it.manga.id == mangaId }
+                if (toTop) series + others else others + series
+            }
+            wakeWorkersLocked()
         }
         store.save()
     }
@@ -623,10 +644,13 @@ class DownloadManager(
      * [selector], descending when [descending].
      */
     fun <R : Comparable<R>> sortQueue(descending: Boolean, selector: (Download) -> R) {
-        _queue.update { q ->
-            q.groupBy { it.manga.source }.values.flatMap { downloads ->
-                downloads.sortedBy(selector).let { if (descending) it.reversed() else it }
+        synchronized(lock) {
+            _queue.update { q ->
+                q.groupBy { it.manga.source }.values.flatMap { downloads ->
+                    downloads.sortedBy(selector).let { if (descending) it.reversed() else it }
+                }
             }
+            wakeWorkersLocked()
         }
         store.save()
     }
@@ -648,35 +672,61 @@ class DownloadManager(
         }
     }
 
-    private suspend fun run(self: Job) = coroutineScope {
+    private sealed interface WorkerStep {
+        class Claimed(val download: Download) : WorkerStep
+        class Wait(val signal: CompletableDeferred<Unit>) : WorkerStep
+        data object Done : WorkerStep
+    }
+
+    private suspend fun run(self: Job) {
         val downloaded = AtomicInteger()
         val failed = AtomicInteger()
-        while (isActive) {
-            val pending = synchronized(lock) {
-                _queue.value.filter { it.state.value == Download.State.QUEUED }.also {
-                    // Ends the run under the lock, so a chapter queued from now on starts a new one
-                    if (it.isEmpty() && job === self) {
-                        job = null
-                        _running.value = false
-                    }
-                }
+        val activeSources = HashSet<Long>()
+        val workerCount = preferences.parallelSourceLimit().get().coerceIn(1, 10)
+
+        fun nextStep(): WorkerStep = synchronized(lock) {
+            if (job !== self) return WorkerStep.Done
+            val queue = _queue.value
+            // Claims the chapter under the lock, so cancel() sees it either still queued (and
+            // removes it) or downloading (and pauses the run), and at most one chapter per source runs
+            val next = queue.firstOrNull {
+                it.state.value == Download.State.QUEUED && it.manga.source !in activeSources
             }
-            if (pending.isEmpty()) break
-            val bySource = pending.groupBy { it.manga.source }.values
-                .take(preferences.parallelSourceLimit().get().coerceIn(1, 10))
-            coroutineScope {
-                bySource.forEach { downloads ->
-                    launch {
-                        for (download in downloads) {
-                            if (!isActive) break
-                            // Claims the chapter under the lock, so cancel() sees it either still
-                            // queued (and removes it) or downloading (and pauses the run)
-                            val claimed = synchronized(lock) {
-                                (isActive && download in _queue.value && download.state.value == Download.State.QUEUED)
-                                    .also { if (it) download.state.value = Download.State.DOWNLOADING }
+            if (next != null) {
+                next.state.value = Download.State.DOWNLOADING
+                activeSources.add(next.manga.source)
+                return WorkerStep.Claimed(next)
+            }
+            if (activeSources.isEmpty() && queue.none { it.state.value == Download.State.QUEUED }) {
+                // Ends the run under the lock, so a chapter queued from now on starts a new one
+                if (job === self) {
+                    job = null
+                    _running.value = false
+                }
+                wakeWorkersLocked()
+                return WorkerStep.Done
+            }
+            WorkerStep.Wait(wakeup ?: CompletableDeferred<Unit>().also { wakeup = it })
+        }
+
+        coroutineScope {
+            repeat(workerCount) {
+                launch {
+                    while (isActive) {
+                        when (val step = nextStep()) {
+                            WorkerStep.Done -> break
+                            is WorkerStep.Wait -> step.signal.await()
+                            is WorkerStep.Claimed -> {
+                                val download = step.download
+                                try {
+                                    if (download(download)) downloaded.incrementAndGet() else failed.incrementAndGet()
+                                } finally {
+                                    synchronized(lock) {
+                                        activeSources.remove(download.manga.source)
+                                        wakeWorkersLocked()
+                                    }
+                                }
                             }
-                            if (!claimed) continue
-                            if (download(download)) downloaded.incrementAndGet() else failed.incrementAndGet()
                         }
                     }
                 }

@@ -55,6 +55,7 @@ import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.local.LocalFormat
 import zoukan.desktop.secrets.FileSecretStore
 import zoukan.desktop.storage.ZoukanStorage
+import zoukan.desktop.testing.Await
 import zoukan.desktop.tray.Notifications
 import java.awt.EventQueue
 import java.awt.image.BufferedImage
@@ -875,5 +876,292 @@ class DownloadAheadTest {
         val result = queue(navigable, nextId = 2, amount = 3, downloaded = setOf(2))
         result.map { it.first.id to it.second.map { c -> c.id } } shouldContainExactly
             listOf(1L to listOf(2L), 2L to listOf(3L, 4L))
+    }
+}
+
+/** Multi-source worker scheduling, dynamic slot yielding, and mid-run queue promotions. */
+class DownloadWorkerSchedulingTest {
+
+    @TempDir
+    lateinit var temp: File
+
+    private lateinit var server: HttpServer
+    private val png = ByteArrayOutputStream().also { ImageIO.write(BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", it) }.toByteArray()
+    private val managers = mutableListOf<DownloadManager>()
+
+    @Volatile
+    private var pathGate: ((String) -> Unit)? = null
+
+    @BeforeEach
+    fun startServer() {
+        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = Executors.newFixedThreadPool(12)
+            createContext("/") { exchange ->
+                pathGate?.invoke(exchange.requestURI.path)
+                exchange.sendResponseHeaders(200, png.size.toLong())
+                exchange.responseBody.use { it.write(png) }
+            }
+            start()
+        }
+    }
+
+    @AfterEach
+    fun tearDown() {
+        pathGate = null
+        runBlocking {
+            withTimeout(10_000) {
+                managers.forEach {
+                    it.pause()
+                    it.awaitBackgroundWork()
+                }
+            }
+        }
+        server.stop(0)
+    }
+
+    private inner class FakeSource(
+        override val name: String,
+        override val id: Long,
+        private val onStart: (Long) -> Unit = {},
+    ) : HttpSource() {
+        override val lang = "en"
+        override val supportsLatest = false
+        override val baseUrl get() = "http://127.0.0.1:${server.address.port}"
+        override val client = OkHttpClient()
+        override fun headersBuilder() = Headers.Builder()
+
+        override suspend fun getPageList(chapter: SChapter): List<Page> {
+            val chapterId = chapter.url.removePrefix("/c").substringBefore('/').toLong()
+            onStart(chapterId)
+            return listOf(Page(0, imageUrl = "$baseUrl${chapter.url}/0.png"))
+        }
+    }
+
+    private fun manga(id: Long, sourceId: Long, title: String) = mockk<Manga>(relaxed = true) {
+        every { this@mockk.id } returns id
+        every { source } returns sourceId
+        every { this@mockk.title } returns title
+        every { ogTitle } returns title
+        every { genre } returns null
+        every { description } returns null
+        every { author } returns null
+        every { artist } returns null
+    }
+
+    private fun chapter(id: Long, mangaId: Long) =
+        Chapter.create().copy(id = id, mangaId = mangaId, url = "/c$id", name = "Chapter $id", sourceOrder = 1000 - id)
+
+    private fun manager(sources: List<HttpSource>, parallelSources: Int): DownloadManager {
+        val sourceManager = mockk<SourceManager> {
+            sources.forEach { s ->
+                every { get(s.id) } returns s
+                every { getOrStub(s.id) } returns s
+            }
+        }
+        val storage = mockk<ZoukanStorage> {
+            every { downloads } returns File(temp, "downloads")
+            every { isAvailable } returns true
+        }
+        val libraryPreferences = mockk<LibraryPreferences> { every { disallowNonAsciiFilenames() } returns pref(false) }
+        val downloadPreferences = mockk<DownloadPreferences> {
+            every { includeChapterUrlHash() } returns pref(false)
+            every { saveChaptersAsCBZ() } returns pref(true)
+            every { parallelSourceLimit() } returns pref(parallelSources)
+            every { parallelPageLimit() } returns pref(1)
+            every { splitTallImages() } returns pref(false)
+            every { downloadCacheRenewInterval() } returns pref(1)
+        }
+        val securityPreferences = mockk<SecurityPreferences> {
+            every { passwordProtectDownloads() } returns pref(false)
+            every { encryptionType() } returns pref(SecurityPreferences.EncryptionType.AES_256)
+        }
+        val password = CbzPassword(FileSecretStore(File(temp, "secrets")), securityPreferences)
+        val paths = DownloadPaths(storage, sourceManager, libraryPreferences, downloadPreferences)
+        return DownloadManager(ZoukanDirs(temp), paths, sourceManager, downloadPreferences, password, mockk(), mockk(), mockk(relaxed = true))
+            .also { managers += it }
+    }
+
+    @Test
+    fun `fast sources yield their slot to a waiting third source while a slow source is still downloading`() = runBlocking<Unit> {
+        val sourceA = FakeSource("SourceA", 1L)
+        val sourceB = FakeSource("SourceB", 2L)
+        val sourceC = FakeSource("SourceC", 3L)
+        val manager = manager(listOf(sourceA, sourceB, sourceC), parallelSources = 2)
+
+        val mangaA = manga(1, sourceA.id, "Alpha")
+        val mangaB = manga(2, sourceB.id, "Bravo")
+        val mangaC = manga(3, sourceC.id, "Charlie")
+        val a1 = chapter(1, 1)
+        val a2 = chapter(2, 1)
+        val b1 = chapter(3, 2)
+        val c1 = chapter(4, 3)
+
+        val a1Started = CountDownLatch(1)
+        val releaseA1 = CountDownLatch(1)
+        pathGate = { path ->
+            if (path.startsWith("/c1/")) {
+                a1Started.countDown()
+                releaseA1.await(15, TimeUnit.SECONDS)
+            }
+        }
+
+        manager.enqueue(mangaA, listOf(a1, a2), start = false)
+        manager.enqueue(mangaB, listOf(b1), start = false)
+        manager.enqueue(mangaC, listOf(c1), start = false)
+        val a1Download = manager.queue.value.first { it.chapter.id == a1.id }
+        val a2Download = manager.queue.value.first { it.chapter.id == a2.id }
+
+        manager.start()
+        a1Started.await(10, TimeUnit.SECONDS) shouldBe true
+
+        // B1 finishes and its worker immediately picks up C1 even though A1 is still blocked
+        Await.untilSuspending("B1 and C1 to finish while A1 is blocked", timeoutMillis = 10_000) {
+            manager.isDownloaded(mangaB, b1) && manager.isDownloaded(mangaC, c1)
+        }
+        a1Download.state.value shouldBe Download.State.DOWNLOADING
+        a2Download.state.value shouldBe Download.State.QUEUED
+
+        releaseA1.countDown()
+        withTimeout(15_000) { manager.awaitIdle() }
+        manager.isDownloaded(mangaA, a1) shouldBe true
+        manager.isDownloaded(mangaA, a2) shouldBe true
+        manager.queue.value.shouldBeEmpty()
+    }
+
+    @Test
+    fun `mid-run queue promotions take effect on the next chapter pick`() = runBlocking<Unit> {
+        val startedOrder = CopyOnWriteArrayList<Long>()
+        val sourceA = FakeSource("SourceA", 1L, onStart = { startedOrder += it })
+        val manager = manager(listOf(sourceA), parallelSources = 1)
+
+        val mangaA = manga(1, sourceA.id, "Alpha")
+        val ch1 = chapter(1, 1)
+        val ch2 = chapter(2, 1)
+        val ch3 = chapter(3, 1)
+
+        val ch1Started = CountDownLatch(1)
+        val releaseCh1 = CountDownLatch(1)
+        pathGate = { path ->
+            if (path.startsWith("/c1/")) {
+                ch1Started.countDown()
+                releaseCh1.await(15, TimeUnit.SECONDS)
+            }
+        }
+
+        manager.enqueue(mangaA, listOf(ch1, ch2, ch3), start = false)
+        val ch3Download = manager.queue.value.first { it.chapter.id == ch3.id }
+
+        manager.start()
+        ch1Started.await(10, TimeUnit.SECONDS) shouldBe true
+
+        // Promote ch3 while ch1 is downloading; ch3 should run before ch2
+        manager.moveToTop(ch3Download)
+        releaseCh1.countDown()
+
+        withTimeout(15_000) { manager.awaitIdle() }
+        startedOrder.toList() shouldContainExactly listOf(1L, 3L, 2L)
+    }
+
+    @Test
+    fun `mid-run moveSeries promotes another series of the same source for the next chapter pick`() = runBlocking<Unit> {
+        val startedOrder = CopyOnWriteArrayList<Long>()
+        val sourceA = FakeSource("SourceA", 1L, onStart = { startedOrder += it })
+        val manager = manager(listOf(sourceA), parallelSources = 1)
+
+        val manga1 = manga(1, sourceA.id, "Alpha")
+        val manga2 = manga(2, sourceA.id, "Bravo")
+        val ch1 = chapter(1, 1)
+        val ch2 = chapter(2, 1)
+        val ch3 = chapter(3, 2)
+
+        val ch1Started = CountDownLatch(1)
+        val releaseCh1 = CountDownLatch(1)
+        pathGate = { path ->
+            if (path.startsWith("/c1/")) {
+                ch1Started.countDown()
+                releaseCh1.await(15, TimeUnit.SECONDS)
+            }
+        }
+
+        manager.enqueue(manga1, listOf(ch1, ch2), start = false)
+        manager.enqueue(manga2, listOf(ch3), start = false)
+        manager.start()
+        ch1Started.await(10, TimeUnit.SECONDS) shouldBe true
+
+        manager.moveSeries(manga2.id, toTop = true)
+        releaseCh1.countDown()
+
+        withTimeout(15_000) { manager.awaitIdle() }
+        startedOrder.toList() shouldContainExactly listOf(1L, 3L, 2L)
+    }
+
+    @Test
+    fun `enqueuing a new source wakes an idle worker while another source is busy`() = runBlocking<Unit> {
+        val sourceA = FakeSource("SourceA", 1L)
+        val sourceB = FakeSource("SourceB", 2L)
+        val manager = manager(listOf(sourceA, sourceB), parallelSources = 2)
+
+        val mangaA = manga(1, sourceA.id, "Alpha")
+        val mangaB = manga(2, sourceB.id, "Bravo")
+        val a1 = chapter(1, 1)
+        val a2 = chapter(2, 1)
+        val b1 = chapter(3, 2)
+
+        val a1Started = CountDownLatch(1)
+        val releaseA1 = CountDownLatch(1)
+        pathGate = { path ->
+            if (path.startsWith("/c1/")) {
+                a1Started.countDown()
+                releaseA1.await(15, TimeUnit.SECONDS)
+            }
+        }
+
+        manager.enqueue(mangaA, listOf(a1, a2))
+        a1Started.await(10, TimeUnit.SECONDS) shouldBe true
+
+        // Worker 2 is idle because only sourceA is queued; enqueueing sourceB must wake it immediately
+        manager.enqueue(mangaB, listOf(b1))
+        Await.untilSuspending("B1 to finish while A1 is blocked", timeoutMillis = 10_000) {
+            manager.isDownloaded(mangaB, b1)
+        }
+
+        releaseA1.countDown()
+        withTimeout(15_000) { manager.awaitIdle() }
+        manager.isDownloaded(mangaA, a1) shouldBe true
+        manager.isDownloaded(mangaA, a2) shouldBe true
+    }
+
+    @Test
+    fun `at most one chapter per source downloads concurrently regardless of parallelSourceLimit`() = runBlocking<Unit> {
+        val sourceA = FakeSource("SourceA", 1L)
+        val manager = manager(listOf(sourceA), parallelSources = 4)
+        val mangaA = manga(1, sourceA.id, "Alpha")
+        val chapters = (1L..4L).map { chapter(it, 1) }
+
+        val concurrent = AtomicInteger(0)
+        val maxConcurrent = AtomicInteger(0)
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        pathGate = { path ->
+            maxConcurrent.accumulateAndGet(concurrent.incrementAndGet(), ::maxOf)
+            try {
+                if (path.startsWith("/c1/")) {
+                    firstStarted.countDown()
+                    releaseFirst.await(15, TimeUnit.SECONDS)
+                }
+            } finally {
+                concurrent.decrementAndGet()
+            }
+        }
+
+        manager.enqueue(mangaA, chapters)
+        firstStarted.await(10, TimeUnit.SECONDS) shouldBe true
+        manager.queue.value.count { it.state.value == Download.State.DOWNLOADING } shouldBe 1
+        manager.queue.value.count { it.state.value == Download.State.QUEUED } shouldBe 3
+
+        releaseFirst.countDown()
+        withTimeout(15_000) { manager.awaitIdle() }
+        maxConcurrent.get() shouldBe 1
+        manager.downloadedIds(mangaA, chapters) shouldBe chapters.map { it.id }.toSet()
     }
 }
