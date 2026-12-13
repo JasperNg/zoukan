@@ -207,12 +207,16 @@ class SettingsControllersTest {
         val store = TestPreferenceStore()
         val storage = ZoukanStorage(dirs, store)
         var coverCacheCleared = 0
+        var coverCacheFail = false
         var chapterCacheFail = false
         var exportFail = false
 
         val controller = DataSettingsController(
             dirs = dirs,
-            clearCoverCacheAction = { coverCacheCleared++ },
+            clearCoverCacheAction = {
+                if (coverCacheFail) throw IllegalStateException("cover io error")
+                coverCacheCleared++
+            },
             chapterCacheSizeAction = { 4096L },
             clearChapterCacheAction = {
                 if (chapterCacheFail) throw IllegalStateException("io error")
@@ -225,8 +229,10 @@ class SettingsControllersTest {
             ioDispatcher = Dispatchers.Unconfined,
         )
 
-        controller.clearCoverCache()
+        controller.clearCoverCache().isSuccess shouldBe true
         coverCacheCleared shouldBe 1
+        coverCacheFail = true
+        controller.clearCoverCache().isFailure shouldBe true
 
         controller.readChapterCacheSize() shouldBe 4096L
         controller.clearChapterCache().getOrNull() shouldBe 3

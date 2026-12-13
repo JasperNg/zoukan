@@ -71,9 +71,8 @@ internal class DataSettingsController(
     private val checkDataFolderAction: (File, File) -> DataFolderLocation.Verdict = DataFolderLocation::check,
     private val applyDataFolderAction: (File?, File, File?, File) -> Unit = DataFolderLocation::apply,
 ) {
-    suspend fun clearCoverCache() {
-        withContext(ioDispatcher) { clearCoverCacheAction() }
-    }
+    suspend fun clearCoverCache(): Result<Unit> =
+        runCatchingCancellable { withContext(ioDispatcher) { clearCoverCacheAction() } }
 
     suspend fun readChapterCacheSize(): Long =
         withContext(ioDispatcher) { chapterCacheSizeAction() }

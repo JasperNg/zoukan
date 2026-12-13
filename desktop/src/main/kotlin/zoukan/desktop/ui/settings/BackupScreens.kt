@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -208,139 +209,158 @@ data class RestoreBackupScreen(private val path: String) : Screen {
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.currentOrThrow
-        // Read only: the file's name and modification time
         val file = remember(path) { File(path) }
-        val modified by produceState<String?>(null, file) {
-            val timestamp = withContext(Dispatchers.IO) { file.lastModified() }
-            value = if (timestamp > 0L) {
-                DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
-                    .withZone(ZoneId.systemDefault())
-                    .format(Instant.ofEpochMilli(timestamp))
-            } else {
-                ""
-            }
-        }
-        val model = rememberScreenModel { RestoreBackupScreenModel(File(path)) }
-        val state by model.state.collectAsState()
-        val restoreStatus by backupStatusFlow.collectAsState()
-        val missing by MissingExtensionsInstall.state.collectAsState()
+        val model = rememberScreenModel { RestoreBackupScreenModel(file) }
+        RestoreBackupView(file = file, model = model, onClose = { navigator.pop() })
+    }
+}
 
-        Column(Modifier.fillMaxSize()) {
-            ScreenHeader(localized(MR.strings.pref_restore_backup))
-            // ZOUKAN: the screen stays open after the restore starts, to show its results and offer
-            // "Install missing extensions" (desktop only); its action then closes it
-            ColumnWithAction(
-                actionLabel = localized(if (state.restoreStarted) MR.strings.action_close else MR.strings.action_restore),
-                actionEnabled = state.restoreStarted || (state.canRestore && state.options.canRestore()),
-                actionTag = "restore-backup-action",
-                onClickAction = {
-                    if (state.restoreStarted) navigator.pop() else model.startRestore()
-                },
-            ) {
-                // Which backup this is, so a wrong pick shows before Restore is pressed
+@Composable
+internal fun RestoreBackupView(
+    file: File,
+    model: RestoreBackupScreenModel,
+    onClose: () -> Unit,
+) {
+    // Read only: the file's name and modification time
+    val modified by produceState<String?>(null, file) {
+        val timestamp = withContext(Dispatchers.IO) { file.lastModified() }
+        value = if (timestamp > 0L) {
+            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
+                .withZone(ZoneId.systemDefault())
+                .format(Instant.ofEpochMilli(timestamp))
+        } else {
+            ""
+        }
+    }
+    val state by model.state.collectAsState()
+    val restoreStatus by backupStatusFlow.collectAsState()
+    val missing by MissingExtensionsInstall.state.collectAsState()
+
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(localized(MR.strings.pref_restore_backup))
+        // ZOUKAN: the screen stays open after the restore starts, to show its results and offer
+        // "Install missing extensions" (desktop only); its action then closes it
+        ColumnWithAction(
+            actionLabel = localized(if (state.restoreStarted) MR.strings.action_close else MR.strings.action_restore),
+            actionEnabled = state.restoreStarted || (state.canRestore && state.options.canRestore()),
+            actionTag = "restore-backup-action",
+            onClickAction = {
+                if (state.restoreStarted) onClose() else model.startRestore()
+            },
+        ) {
+            // Which backup this is, so a wrong pick shows before Restore is pressed
+            item {
+                SectionCard {
+                    Text(
+                        text = if (modified.isNullOrEmpty()) file.name else localized(DMR.strings.backup_file_and_date, file.name, modified),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            if (state.validating) {
+                item {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.testTag("restore-backup-validating"))
+                    }
+                }
+            }
+            if (state.restoreStarted) {
                 item {
                     SectionCard {
-                        Text(
-                            text = if (modified.isNullOrEmpty()) file.name else localized(DMR.strings.backup_file_and_date, file.name, modified),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        RestoreResults(
+                            restoreStatus = restoreStatus,
+                            outcome = state.outcome,
+                            missing = missing.forRestore(model),
+                            onInstall = { MissingExtensionsInstall.install(model) },
                         )
                     }
                 }
-                if (state.restoreStarted) {
-                    item {
-                        SectionCard {
-                            RestoreResults(
-                                restoreStatus = restoreStatus,
-                                outcome = state.outcome,
-                                missing = missing.forRestore(model),
-                                onInstall = { MissingExtensionsInstall.install(model) },
+            }
+            if (state.canRestore && !state.restoreStarted) {
+                item {
+                    SectionCard {
+                        RestoreOptions.options.forEach { option ->
+                            LabeledCheckbox(
+                                label = localized(option.label),
+                                checked = option.getter(state.options),
+                                onCheckedChange = {
+                                    model.toggle(option.setter, it)
+                                },
                             )
                         }
                     }
                 }
-                if (state.canRestore && !state.restoreStarted) {
-                    item {
-                        SectionCard {
-                            RestoreOptions.options.forEach { option ->
-                                LabeledCheckbox(
-                                    label = localized(option.label),
-                                    checked = option.getter(state.options),
-                                    onCheckedChange = {
-                                        model.toggle(option.setter, it)
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
+            }
 
-                if (state.error != null) {
-                    errorMessageItem(state.error)
-                }
+            if (state.error != null) {
+                restoreErrorMessageItem(state.error)
             }
         }
     }
+}
 
-    private fun LazyListScope.errorMessageItem(
-        error: Any?,
-    ) {
-        item {
-            SectionCard {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val msg = buildAnnotatedString {
-                        when (error) {
-                            is MissingRestoreComponents -> {
-                                appendLine(localized(MR.strings.backup_restore_content_full))
-                                if (error.sources.isNotEmpty()) {
-                                    appendLine()
-                                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                                        appendLine(localized(MR.strings.backup_restore_missing_sources))
-                                    }
-                                    error.sources.joinTo(
-                                        this,
-                                        separator = "\n- ",
-                                        prefix = "- ",
-                                    )
-                                }
-                                if (error.trackers.isNotEmpty()) {
-                                    appendLine()
-                                    withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                                        appendLine(localized(MR.strings.backup_restore_missing_trackers))
-                                    }
-                                    error.trackers.joinTo(
-                                        this,
-                                        separator = "\n- ",
-                                        prefix = "- ",
-                                    )
-                                }
-                            }
-
-                            is InvalidRestore -> {
-                                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                                    appendLine(localized(MR.strings.invalid_backup_file))
-                                }
-                                appendLine(error.file.toString())
-
+private fun LazyListScope.restoreErrorMessageItem(
+    error: Any?,
+) {
+    item {
+        SectionCard {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val msg = buildAnnotatedString {
+                    when (error) {
+                        is MissingRestoreComponents -> {
+                            appendLine(localized(MR.strings.backup_restore_content_full))
+                            if (error.sources.isNotEmpty()) {
                                 appendLine()
-
                                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                                    appendLine(localized(MR.strings.invalid_backup_file_error))
+                                    appendLine(localized(MR.strings.backup_restore_missing_sources))
                                 }
-                                appendLine(error.message)
+                                error.sources.joinTo(
+                                    this,
+                                    separator = "\n- ",
+                                    prefix = "- ",
+                                )
                             }
-
-                            else -> {
-                                appendLine(error.toString())
+                            if (error.trackers.isNotEmpty()) {
+                                appendLine()
+                                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                                    appendLine(localized(MR.strings.backup_restore_missing_trackers))
+                                }
+                                error.trackers.joinTo(
+                                    this,
+                                    separator = "\n- ",
+                                    prefix = "- ",
+                                )
                             }
                         }
-                    }
 
-                    SelectionContainer {
-                        Text(text = msg, modifier = Modifier.testTag("restore-backup-message"))
+                        is InvalidRestore -> {
+                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                                appendLine(localized(MR.strings.invalid_backup_file))
+                            }
+                            appendLine(error.file.toString())
+
+                            appendLine()
+
+                            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                                appendLine(localized(MR.strings.invalid_backup_file_error))
+                            }
+                            appendLine(error.message)
+                        }
+
+                        else -> {
+                            appendLine(error.toString())
+                        }
                     }
+                }
+
+                SelectionContainer {
+                    Text(text = msg, modifier = Modifier.testTag("restore-backup-message"))
                 }
             }
         }
@@ -394,6 +414,12 @@ class MissingExtensionsScreenModel : ScreenModel {
 
 class RestoreBackupScreenModel(
     private val file: File,
+    private val validateBackup: suspend (File) -> BackupValidator.Results = { target ->
+        withContext(Dispatchers.IO) {
+            val backup = DesktopBackups(ZoukanRuntime.dirs.android).read(target)
+            BackupValidator().validate(backup)
+        }
+    },
 ) : StateScreenModel<RestoreBackupScreenModel.State>(State()) {
 
     init {
@@ -435,10 +461,7 @@ class RestoreBackupScreenModel(
 
     private suspend fun validate(file: File) {
         val results = try {
-            withContext(Dispatchers.IO) {
-                val backup = DesktopBackups(ZoukanRuntime.dirs.android).read(file)
-                BackupValidator().validate(backup)
-            }
+            validateBackup(file)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -463,6 +486,7 @@ class RestoreBackupScreenModel(
     private fun setError(error: Any?, canRestore: Boolean) {
         mutableState.update {
             it.copy(
+                validating = false,
                 error = error,
                 canRestore = canRestore,
             )
@@ -471,6 +495,7 @@ class RestoreBackupScreenModel(
 
     @Immutable
     data class State(
+        val validating: Boolean = true,
         val error: Any? = null,
         val canRestore: Boolean = false,
         val options: RestoreOptions = RestoreOptions(),

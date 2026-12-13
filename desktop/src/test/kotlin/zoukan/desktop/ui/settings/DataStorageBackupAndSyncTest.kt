@@ -9,6 +9,8 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -25,6 +27,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -54,7 +57,10 @@ import tachiyomi.i18n.action_delete
 import tachiyomi.i18n.action_ok
 import tachiyomi.i18n.action_reset
 import tachiyomi.i18n.action_save
+import tachiyomi.i18n.cache_delete_error
+import tachiyomi.i18n.library_list
 import tachiyomi.i18n.pref_restore_backup
+import tachiyomi.i18n.title
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import xyz.nulldev.androidcompat.io.sharedprefs.ForTestsOnly
@@ -64,6 +70,7 @@ import zoukan.desktop.DataFolderSource
 import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.app.FileRequest
 import zoukan.desktop.app.SystemEffects
+import zoukan.desktop.backup.BackupValidator
 import zoukan.desktop.backup.SafetySnapshot
 import zoukan.desktop.compat.localized
 import zoukan.desktop.download.DownloadManager.CleanupItem
@@ -72,6 +79,7 @@ import zoukan.desktop.download.DownloadManager.CleanupReason
 import zoukan.desktop.storage.ZoukanStorage
 import zoukan.desktop.testing.Await
 import zoukan.desktop.testing.FreshInjekt
+import zoukan.desktop.testing.UserMessages
 import zoukan.desktop.ui.browse.deleteSourceCategory
 import zoukan.desktop.ui.browse.renameSourceCategory
 import zoukan.desktop.ui.settings.ServerAddress.Verdict
@@ -80,6 +88,7 @@ import zoukan.i18n.desktop.cleanup_preview_permanent
 import zoukan.i18n.desktop.cleanup_preview_read
 import zoukan.i18n.desktop.cleanup_preview_trash
 import zoukan.i18n.desktop.cleanup_preview_unfinished
+import zoukan.i18n.desktop.clear_cover_cache
 import zoukan.i18n.desktop.could_not_leave_storage_folder_out_of_time_machine
 import zoukan.i18n.desktop.data_folder
 import zoukan.i18n.desktop.data_folder_change_warning
@@ -428,6 +437,115 @@ class BackupButtonsTest {
 
         dirs.backups.isDirectory shouldBe true
         picks.get() shouldBe 1
+    }
+
+    @Test
+    fun `RestoreBackupView shows a progress spinner while validating and enables restore once valid`() = runDesktopComposeUiTest {
+        val gate = CompletableDeferred<BackupValidator.Results>()
+        val backupFile = File(temp, "sample.tachibk").apply { writeBytes(byteArrayOf(1)) }
+        val model = RestoreBackupScreenModel(backupFile) {
+            gate.await()
+        }
+        setContent { Navigator(Blank) { RestoreBackupView(file = backupFile, model = model, onClose = {}) } }
+
+        onNodeWithTag("restore-backup-validating").assertExists()
+        onNodeWithTag("restore-backup-action").assertIsNotEnabled()
+
+        gate.complete(BackupValidator.Results(missingSources = emptyList(), missingTrackers = emptyList()))
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodesWithTag("restore-backup-validating").fetchSemanticsNodes().isEmpty()
+        }
+
+        onNodeWithTag("restore-backup-action").assertIsEnabled()
+        onNodeWithText(backupFile.name, substring = true).assertExists()
+    }
+}
+
+@OptIn(ExperimentalTestApi::class)
+class DataSettingsActionsTest {
+    @TempDir
+    lateinit var temp: File
+
+    @JvmField
+    @RegisterExtension
+    val injekt = FreshInjekt()
+
+    @AfterEach
+    fun cleanup() {
+        SystemEffects.current = SystemEffects.Native
+        dataActionBusy.value = false
+    }
+
+    @Test
+    fun `export library disables Save without Title, appends csv extension, and shares busy guard`() = runDesktopComposeUiTest {
+        val dirs = ZoukanDirs(temp)
+        val rawPick = File(temp, "exported-library")
+        val expectedCsv = File(temp, "exported-library.csv")
+        val exportGate = CountDownLatch(1)
+        val coverCalls = AtomicInteger()
+
+        SystemEffects.current = object : SystemEffects by SystemEffects.Native {
+            override fun pickFile(request: FileRequest): File? = rawPick
+        }
+        val controller = DataSettingsController(
+            dirs = dirs,
+            clearCoverCacheAction = { coverCalls.incrementAndGet() },
+            getFavoritesAction = {
+                exportGate.await(5, TimeUnit.SECONDS)
+                listOf(Manga.create().copy(ogTitle = "Title A", ogAuthor = "Author A", ogArtist = "Artist A"))
+            },
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        setContent {
+            androidx.compose.foundation.layout.Column {
+                ClearCoverCachePreference(dirs = dirs, controller = controller)
+                ExportLibraryPreference(dirs = dirs, controller = controller)
+            }
+        }
+
+        onNodeWithText(localized(MR.strings.library_list)).performClick()
+        waitForIdle()
+        onNodeWithText(localized(MR.strings.action_save)).assertIsEnabled()
+
+        // Disabling Title disables Save
+        onNodeWithText(localized(MR.strings.title)).performClick()
+        waitForIdle()
+        onNodeWithText(localized(MR.strings.action_save)).assertIsNotEnabled()
+
+        // Re-enabling Title allows Save and launches CSV export on AppScope
+        onNodeWithText(localized(MR.strings.title)).performClick()
+        waitForIdle()
+        onNodeWithText(localized(MR.strings.action_save)).assertIsEnabled()
+        onNodeWithText(localized(MR.strings.action_save)).performClick()
+
+        Await.until("dataActionBusy becomes true") { dataActionBusy.value }
+        waitForIdle()
+        // Shared busy guard blocks ClearCoverCachePreference while export is running
+        onNodeWithText(localized(DMR.strings.clear_cover_cache)).assertIsNotEnabled()
+        coverCalls.get() shouldBe 0
+
+        exportGate.countDown()
+        Await.until("csv exported with .csv extension") { expectedCsv.isFile }
+        expectedCsv.readText() shouldBe "Title A,Author A,Artist A"
+        Await.until("dataActionBusy clears") { !dataActionBusy.value }
+    }
+
+    @Test
+    fun `clearCoverCache failure shows an error toast and releases busy guard`() = runDesktopComposeUiTest {
+        UserMessages().use { messages ->
+            val dirs = ZoukanDirs(temp)
+            val controller = DataSettingsController(
+                dirs = dirs,
+                clearCoverCacheAction = { throw IllegalStateException("disk busy") },
+                ioDispatcher = Dispatchers.IO,
+            )
+            setContent { ClearCoverCachePreference(dirs = dirs, controller = controller) }
+
+            onNodeWithText(localized(DMR.strings.clear_cover_cache)).performClick()
+            messages.awaitToast { localized(MR.strings.cache_delete_error) in it }
+            Await.until("dataActionBusy clears after failure") { !dataActionBusy.value }
+        }
     }
 }
 

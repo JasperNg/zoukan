@@ -21,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -35,6 +34,7 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -91,6 +91,7 @@ import zoukan.desktop.DataFolderLocation
 import zoukan.desktop.DataFolderSource
 import zoukan.desktop.Platform
 import zoukan.desktop.ZoukanDirs
+import zoukan.desktop.app.AppScope
 import zoukan.desktop.app.FileRequest
 import zoukan.desktop.app.SystemEffects
 import zoukan.desktop.app.Toasts
@@ -249,17 +250,7 @@ fun LazyListScope.dataSettings() {
         val preferences = remember { Injekt.get<LibraryPreferences>() }
         SwitchPreference(localized(MR.strings.pref_auto_clear_chapter_cache), preferences.autoClearChapterCache())
     }
-    item(key = "data-cover-cache") {
-        val dirs = remember { Injekt.get<ZoukanDirs>() }
-        val controller = remember(dirs) { DataSettingsController(dirs) }
-        val scope = rememberCoroutineScope()
-        SettingRow(localized(DMR.strings.clear_cover_cache), localized(DMR.strings.covers_download_again_when_shown), onClick = {
-            scope.launch {
-                controller.clearCoverCache()
-                Toasts.show(localized(DMR.strings.cover_cache_cleared))
-            }
-        })
-    }
+    item(key = "data-cover-cache") { ClearCoverCachePreference() }
     item(key = "data-folder") { DataFolderPreference() }
     item(key = "data-open-folder") {
         val dirs = remember { Injekt.get<ZoukanDirs>() }
@@ -715,6 +706,18 @@ private fun StorageCloudSyncWarning() {
     )
 }
 
+/** Shared busy guard across long-running Data settings actions launched on [AppScope]. */
+internal val dataActionBusy = MutableStateFlow(false)
+private val chapterCacheVersion = MutableStateFlow(0)
+
+private inline fun launchDataTask(name: String, crossinline block: suspend () -> Unit) {
+    if (!dataActionBusy.compareAndSet(false, true)) return
+    val job = AppScope.launch(CoroutineName(name)) {
+        block()
+    }
+    job.invokeOnCompletion { dataActionBusy.value = false }
+}
+
 /** Incremented after cache clears so [StorageUsage] refreshes disk space on IO. */
 internal val storageUsageVersion = MutableStateFlow(0)
 
@@ -744,37 +747,67 @@ private fun StorageUsage() {
     }
 }
 
+@Composable
+internal fun ClearCoverCachePreference(
+    dirs: ZoukanDirs = remember { Injekt.get() },
+    controller: DataSettingsController = remember(dirs) { DataSettingsController(dirs) },
+) {
+    val busy by dataActionBusy.collectAsState()
+    SettingRow(
+        localized(DMR.strings.clear_cover_cache),
+        localized(DMR.strings.covers_download_again_when_shown),
+        enabled = !busy,
+        onClick = {
+            launchDataTask("ClearCoverCache") {
+                controller.clearCoverCache()
+                    .onSuccess {
+                        Toasts.show(localized(DMR.strings.cover_cache_cleared))
+                        storageUsageVersion.update { it + 1 }
+                    }
+                    .onFailure { Toasts.error(localized(MR.strings.cache_delete_error), it) }
+            }
+        },
+    )
+}
+
 /**
  * Android's "Clear chapter cache". The desktop reader keeps online pages in memory, so its chapter
  * cache on disk is the unpacked RAR, 7z and TAR chapters.
  */
 @Composable
-private fun ChapterCachePreference() {
-    val dirs = remember { Injekt.get<ZoukanDirs>() }
-    val controller = remember(dirs) { DataSettingsController(dirs) }
-    val scope = rememberCoroutineScope()
-    var version by remember { mutableIntStateOf(0) }
-    val size by produceState(0L, version) { value = controller.readChapterCacheSize() }
-    SettingRow(localized(MR.strings.pref_clear_chapter_cache), localized(MR.strings.used_cache, formatSize(size)), onClick = {
-        scope.launch {
-            controller.clearChapterCache()
-                .onSuccess { deleted -> Toasts.show(localizedPlural(DMR.plurals.cache_cleared_files_deleted, deleted, deleted)) }
-                .onFailure { Toasts.error(localized(MR.strings.cache_delete_error), it) }
-            version++
-            storageUsageVersion.update { it + 1 }
-        }
-    })
+internal fun ChapterCachePreference(
+    dirs: ZoukanDirs = remember { Injekt.get() },
+    controller: DataSettingsController = remember(dirs) { DataSettingsController(dirs) },
+) {
+    val busy by dataActionBusy.collectAsState()
+    val version by chapterCacheVersion.collectAsState()
+    val size by produceState(0L, controller, version) { value = controller.readChapterCacheSize() }
+    SettingRow(
+        localized(MR.strings.pref_clear_chapter_cache),
+        localized(MR.strings.used_cache, formatSize(size)),
+        enabled = !busy,
+        onClick = {
+            launchDataTask("ClearChapterCache") {
+                controller.clearChapterCache()
+                    .onSuccess { deleted -> Toasts.show(localizedPlural(DMR.plurals.cache_cleared_files_deleted, deleted, deleted)) }
+                    .onFailure { Toasts.error(localized(MR.strings.cache_delete_error), it) }
+                chapterCacheVersion.update { it + 1 }
+                storageUsageVersion.update { it + 1 }
+            }
+        },
+    )
 }
 
 /** Android's Export > Library List: the library's titles, authors and artists as CSV. */
 @Composable
-private fun ExportLibraryPreference() {
-    val dirs = remember { Injekt.get<ZoukanDirs>() }
-    val controller = remember(dirs) { DataSettingsController(dirs) }
+internal fun ExportLibraryPreference(
+    dirs: ZoukanDirs = remember { Injekt.get() },
+    controller: DataSettingsController = remember(dirs) { DataSettingsController(dirs) },
+) {
     val window = LocalWindow.current?.window
-    val scope = rememberCoroutineScope()
+    val busy by dataActionBusy.collectAsState()
     var dialog by remember { mutableStateOf(false) }
-    SettingRow(localized(MR.strings.library_list), onClick = { dialog = true })
+    SettingRow(localized(MR.strings.library_list), enabled = !busy, onClick = { dialog = true })
     if (!dialog) return
     var title by remember { mutableStateOf(true) }
     var author by remember { mutableStateOf(true) }
@@ -790,13 +823,18 @@ private fun ExportLibraryPreference() {
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            TextButton(enabled = title && !busy, onClick = {
                 dialog = false
-                val target = SystemEffects.current.pickFile(
+                val picked = SystemEffects.current.pickFile(
                     FileRequest(window, localized(DMR.strings.export_library), save = true, fileName = "komikku_library.csv"),
                 ) ?: return@TextButton
+                val target = if (picked.name.endsWith(".csv", ignoreCase = true)) {
+                    picked
+                } else {
+                    File(picked.parentFile, "${picked.name}.csv")
+                }
                 val options = LibraryCsv.Options(title, title && author, title && artist)
-                scope.launch {
+                launchDataTask("ExportLibraryCsv") {
                     controller.exportLibraryCsv(target, options)
                         .onSuccess { Toasts.show(localized(MR.strings.library_exported)) }
                         .onFailure { Toasts.error(localized(DMR.strings.could_not_export_the_library), it) }
