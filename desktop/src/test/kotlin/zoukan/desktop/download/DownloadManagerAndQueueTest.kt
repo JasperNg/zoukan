@@ -1165,3 +1165,228 @@ class DownloadWorkerSchedulingTest {
         manager.downloadedIds(mangaA, chapters) shouldBe chapters.map { it.id }.toSet()
     }
 }
+
+/** Per-chapter and queue-wide retry controls on [DownloadManager]. */
+class DownloadRetryTest {
+
+    @TempDir
+    lateinit var temp: File
+
+    private lateinit var server: HttpServer
+    private val png = ByteArrayOutputStream().also { ImageIO.write(BufferedImage(8, 8, BufferedImage.TYPE_INT_RGB), "png", it) }.toByteArray()
+    private val managers = mutableListOf<DownloadManager>()
+
+    @Volatile
+    private var failPaths: Set<String> = emptySet()
+
+    @Volatile
+    private var pathGate: ((String) -> Unit)? = null
+
+    @BeforeEach
+    fun startServer() {
+        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            executor = Executors.newFixedThreadPool(8)
+            createContext("/") { exchange ->
+                val path = exchange.requestURI.path
+                pathGate?.invoke(path)
+                val fail = failPaths.any { path.startsWith(it) }
+                val status = if (fail) 500 else 200
+                val body = if (fail) ByteArray(0) else png
+                exchange.sendResponseHeaders(status, if (body.isEmpty()) -1 else body.size.toLong())
+                exchange.responseBody.use { it.write(body) }
+            }
+            start()
+        }
+    }
+
+    @AfterEach
+    fun tearDown() {
+        pathGate = null
+        failPaths = emptySet()
+        runBlocking {
+            withTimeout(10_000) {
+                managers.forEach {
+                    it.pause()
+                    it.awaitBackgroundWork()
+                }
+            }
+        }
+        server.stop(0)
+    }
+
+    private inner class FakeSource(override val name: String, override val id: Long) : HttpSource() {
+        override val lang = "en"
+        override val supportsLatest = false
+        override val baseUrl get() = "http://127.0.0.1:${server.address.port}"
+        override val client = OkHttpClient()
+        override fun headersBuilder() = Headers.Builder()
+
+        override suspend fun getPageList(chapter: SChapter): List<Page> =
+            listOf(Page(0, imageUrl = "$baseUrl${chapter.url}/0.png"))
+    }
+
+    private fun manga(id: Long, sourceId: Long, title: String) = mockk<Manga>(relaxed = true) {
+        every { this@mockk.id } returns id
+        every { source } returns sourceId
+        every { this@mockk.title } returns title
+        every { ogTitle } returns title
+        every { genre } returns null
+        every { description } returns null
+        every { author } returns null
+        every { artist } returns null
+    }
+
+    private fun chapter(id: Long, mangaId: Long) =
+        Chapter.create().copy(id = id, mangaId = mangaId, url = "/c$id", name = "Chapter $id", sourceOrder = 1000 - id)
+
+    private fun manager(sources: List<HttpSource>, parallelSources: Int = 2): DownloadManager {
+        val sourceManager = mockk<SourceManager> {
+            sources.forEach { s ->
+                every { get(s.id) } returns s
+                every { getOrStub(s.id) } returns s
+            }
+        }
+        val storage = mockk<ZoukanStorage> {
+            every { downloads } returns File(temp, "downloads")
+            every { isAvailable } returns true
+        }
+        val libraryPreferences = mockk<LibraryPreferences> { every { disallowNonAsciiFilenames() } returns pref(false) }
+        val downloadPreferences = mockk<DownloadPreferences> {
+            every { includeChapterUrlHash() } returns pref(false)
+            every { saveChaptersAsCBZ() } returns pref(true)
+            every { parallelSourceLimit() } returns pref(parallelSources)
+            every { parallelPageLimit() } returns pref(1)
+            every { splitTallImages() } returns pref(false)
+            every { downloadCacheRenewInterval() } returns pref(1)
+        }
+        val securityPreferences = mockk<SecurityPreferences> {
+            every { passwordProtectDownloads() } returns pref(false)
+            every { encryptionType() } returns pref(SecurityPreferences.EncryptionType.AES_256)
+        }
+        val password = CbzPassword(FileSecretStore(File(temp, "secrets")), securityPreferences)
+        val paths = DownloadPaths(storage, sourceManager, libraryPreferences, downloadPreferences)
+        return DownloadManager(ZoukanDirs(temp), paths, sourceManager, downloadPreferences, password, mockk(), mockk(), mockk(relaxed = true))
+            .also { managers += it }
+    }
+
+    @Test
+    fun `retry by chapter id retries only matching failed chapters and leaves other errors failed`() = runBlocking<Unit> {
+        val sourceA = FakeSource("SourceA", 1L)
+        val manager = manager(listOf(sourceA))
+        val mangaA = manga(1, sourceA.id, "Alpha")
+        val ch1 = chapter(1, 1)
+        val ch2 = chapter(2, 1)
+        failPaths = setOf("/c1/", "/c2/")
+
+        manager.enqueue(mangaA, listOf(ch1, ch2))
+        withTimeout(15_000) { manager.awaitIdle() }
+        manager.queue.value.map { it.state.value } shouldBe listOf(Download.State.ERROR, Download.State.ERROR)
+
+        failPaths = emptySet()
+        manager.retry(setOf(ch1.id))
+        withTimeout(15_000) { manager.awaitIdle() }
+
+        manager.isDownloaded(mangaA, ch1) shouldBe true
+        manager.isDownloaded(mangaA, ch2) shouldBe false
+        val remaining = manager.queue.value.single()
+        remaining.chapter.id shouldBe ch2.id
+        remaining.state.value shouldBe Download.State.ERROR
+    }
+
+    @Test
+    fun `retry a single download works while another source is actively downloading`() = runBlocking<Unit> {
+        val sourceA = FakeSource("SourceA", 1L)
+        val sourceB = FakeSource("SourceB", 2L)
+        val manager = manager(listOf(sourceA, sourceB), parallelSources = 2)
+        val mangaA = manga(1, sourceA.id, "Alpha")
+        val mangaB = manga(2, sourceB.id, "Bravo")
+        val ch1 = chapter(1, 1)
+        val ch2 = chapter(2, 2)
+
+        failPaths = setOf("/c1/")
+        manager.enqueue(mangaA, listOf(ch1))
+        withTimeout(15_000) { manager.awaitIdle() }
+        val ch1Download = manager.queue.value.single()
+        ch1Download.state.value shouldBe Download.State.ERROR
+
+        val ch2Started = CountDownLatch(1)
+        val releaseCh2 = CountDownLatch(1)
+        pathGate = { path ->
+            if (path.startsWith("/c2/")) {
+                ch2Started.countDown()
+                releaseCh2.await(15, TimeUnit.SECONDS)
+            }
+        }
+        manager.enqueue(mangaB, listOf(ch2))
+        ch2Started.await(10, TimeUnit.SECONDS) shouldBe true
+        manager.running.value shouldBe true
+
+        failPaths = emptySet()
+        manager.retry(ch1Download)
+        Await.untilSuspending("ch1 to finish while ch2 is downloading", timeoutMillis = 10_000) {
+            manager.isDownloaded(mangaA, ch1)
+        }
+
+        releaseCh2.countDown()
+        withTimeout(15_000) { manager.awaitIdle() }
+        manager.isDownloaded(mangaB, ch2) shouldBe true
+        manager.queue.value.shouldBeEmpty()
+    }
+
+    @Test
+    fun `retryAllFailed retries all failed chapters even while the queue is running`() = runBlocking<Unit> {
+        val sourceA = FakeSource("SourceA", 1L)
+        val sourceB = FakeSource("SourceB", 2L)
+        val manager = manager(listOf(sourceA, sourceB), parallelSources = 2)
+        val mangaA = manga(1, sourceA.id, "Alpha")
+        val mangaB = manga(2, sourceB.id, "Bravo")
+        val ch1 = chapter(1, 1)
+        val ch2 = chapter(2, 1)
+        val ch3 = chapter(3, 2)
+
+        failPaths = setOf("/c1/", "/c2/")
+        manager.enqueue(mangaA, listOf(ch1, ch2))
+        withTimeout(15_000) { manager.awaitIdle() }
+        manager.queue.value.all { it.state.value == Download.State.ERROR } shouldBe true
+
+        val ch3Started = CountDownLatch(1)
+        val releaseCh3 = CountDownLatch(1)
+        pathGate = { path ->
+            if (path.startsWith("/c3/")) {
+                ch3Started.countDown()
+                releaseCh3.await(15, TimeUnit.SECONDS)
+            }
+        }
+        manager.enqueue(mangaB, listOf(ch3))
+        ch3Started.await(10, TimeUnit.SECONDS) shouldBe true
+
+        failPaths = emptySet()
+        manager.retryAllFailed()
+        Await.untilSuspending("ch1 and ch2 to finish while ch3 is downloading", timeoutMillis = 10_000) {
+            manager.isDownloaded(mangaA, ch1) && manager.isDownloaded(mangaA, ch2)
+        }
+
+        releaseCh3.countDown()
+        withTimeout(15_000) { manager.awaitIdle() }
+        manager.isDownloaded(mangaB, ch3) shouldBe true
+        manager.queue.value.shouldBeEmpty()
+    }
+
+    @Test
+    fun `retry ignores non-ERROR downloads and empty id sets`() {
+        val sourceA = FakeSource("SourceA", 1L)
+        val manager = manager(listOf(sourceA))
+        val mangaA = manga(1, sourceA.id, "Alpha")
+        val ch1 = chapter(1, 1)
+        manager.enqueue(mangaA, listOf(ch1), start = false)
+        val download = manager.queue.value.single()
+
+        manager.retry(emptySet())
+        manager.retry(setOf(ch1.id))
+        manager.retry(setOf(999L))
+        manager.retryAllFailed()
+
+        manager.running.value shouldBe false
+        download.state.value shouldBe Download.State.QUEUED
+    }
+}

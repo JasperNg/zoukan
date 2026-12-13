@@ -529,10 +529,39 @@ class DownloadManager(
         synchronized(lock) { startLocked() }
     }
 
-    private fun startLocked() {
-        _queue.value.filter { it.state.value == Download.State.ERROR }.forEach {
-            it.error = null
-            it.state.value = Download.State.QUEUED
+    /** Retries failed chapters in [chapterIds], starting the queue if idle or waking workers if running. */
+    fun retry(chapterIds: Set<Long>) {
+        if (chapterIds.isEmpty()) return
+        retryMatching { it.chapter.id in chapterIds }
+    }
+
+    /** Retries a single failed download, starting the queue if idle or waking workers if running. */
+    fun retry(download: Download) = retry(setOf(download.chapter.id))
+
+    /** Retries every failed chapter in the queue, starting the queue if idle or waking workers if running. */
+    fun retryAllFailed() = retryMatching { true }
+
+    private inline fun retryMatching(predicate: (Download) -> Boolean) {
+        store.retryHeldIfNeeded()
+        synchronized(lock) {
+            var changed = false
+            _queue.value.forEach { download ->
+                if (download.state.value == Download.State.ERROR && predicate(download)) {
+                    download.error = null
+                    download.state.value = Download.State.QUEUED
+                    changed = true
+                }
+            }
+            if (changed) startLocked(retryErrors = false)
+        }
+    }
+
+    private fun startLocked(retryErrors: Boolean = true) {
+        if (retryErrors) {
+            _queue.value.filter { it.state.value == Download.State.ERROR }.forEach {
+                it.error = null
+                it.state.value = Download.State.QUEUED
+            }
         }
         if (job != null) {
             wakeWorkersLocked()

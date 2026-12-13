@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.VerticalAlignTop
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -26,10 +27,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +42,8 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.core.screen.ScreenKey
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_cancel_all
@@ -47,11 +52,14 @@ import tachiyomi.i18n.action_move_to_bottom_all_for_series
 import tachiyomi.i18n.action_move_to_top
 import tachiyomi.i18n.action_move_to_top_all_for_series
 import tachiyomi.i18n.action_pause
+import tachiyomi.i18n.action_retry
 import tachiyomi.i18n.action_sort
 import tachiyomi.i18n.action_start
 import tachiyomi.i18n.cancel_all_for_series
 import tachiyomi.i18n.label_more
 import tachiyomi.i18n.pref_category_downloads
+import tachiyomi.i18n.sy.SYMR
+import tachiyomi.i18n.sy.eh_retry_all
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import zoukan.desktop.compat.localized
@@ -87,6 +95,43 @@ object DownloadsScreen : Screen {
         val storage = remember { Injekt.get<ZoukanStorage>() }
         val queue by manager.queue.collectAsState()
         val running by manager.running.collectAsState()
+        val scope = rememberCoroutineScope()
+        var errorTick by remember { mutableStateOf(0) }
+        val collectors = remember(manager) { HashMap<Download, Job>() }
+        DisposableEffect(manager, queue) {
+            val current = queue.toHashSet()
+            val iter = collectors.entries.iterator()
+            while (iter.hasNext()) {
+                val (download, job) = iter.next()
+                if (download !in current) {
+                    job.cancel()
+                    iter.remove()
+                }
+            }
+            for (download in queue) {
+                if (download !in collectors) {
+                    var prev = download.state.value
+                    collectors[download] = scope.launch {
+                        download.state.collect { next ->
+                            if (next != prev && (prev == Download.State.ERROR || next == Download.State.ERROR)) {
+                                errorTick++
+                            }
+                            prev = next
+                        }
+                    }
+                }
+            }
+            onDispose {}
+        }
+        DisposableEffect(manager) {
+            onDispose {
+                collectors.values.forEach { it.cancel() }
+                collectors.clear()
+            }
+        }
+        val hasErrors = remember(queue, errorTick) {
+            queue.any { it.state.value == Download.State.ERROR }
+        }
         Column(Modifier.fillMaxSize()) {
             ScreenHeader(localized(MR.strings.pref_category_downloads), subtitle = if (queue.isEmpty()) storage.downloads.path else localized(DMR.strings.in_the_queue, queue.size)) {
                 if (queue.isNotEmpty()) {
@@ -94,6 +139,9 @@ object DownloadsScreen : Screen {
                         TooltipIconButton(Icons.Outlined.Pause, localized(MR.strings.action_pause), onClick = manager::pause)
                     } else {
                         TooltipIconButton(Icons.Outlined.PlayArrow, localized(MR.strings.action_start), onClick = manager::start)
+                    }
+                    if (hasErrors) {
+                        TooltipIconButton(Icons.Outlined.Refresh, localized(SYMR.strings.eh_retry_all), onClick = manager::retryAllFailed)
                     }
                     QueueSortButton(manager)
                     TooltipIconButton(Icons.Outlined.ClearAll, localized(MR.strings.action_cancel_all), onClick = manager::clearQueue)
@@ -153,18 +201,28 @@ private fun DownloadRow(download: Download, manager: DownloadManager) {
         if (state == Download.State.QUEUED) {
             TooltipIconButton(Icons.Outlined.VerticalAlignTop, localized(DMR.strings.download_first), onClick = { manager.moveToTop(download) })
         }
+        if (state == Download.State.ERROR) {
+            TooltipIconButton(Icons.Outlined.Refresh, localized(MR.strings.action_retry), onClick = { manager.retry(download) })
+        }
         TooltipIconButton(Icons.Outlined.Close, localized(MR.strings.action_cancel), onClick = { manager.cancel(setOf(download.chapter.id)) })
-        DownloadMenu(download, manager)
+        DownloadMenu(download, state, manager)
     }
 }
 
-/** Android's per-download menu: move it or its series to the top or bottom, or cancel the series. */
+/** Android's per-download menu: retry a failed download, move it or its series to the top or bottom, or cancel the series. */
 @Composable
-private fun DownloadMenu(download: Download, manager: DownloadManager) {
+private fun DownloadMenu(download: Download, state: Download.State, manager: DownloadManager) {
     var open by remember { mutableStateOf(false) }
     Box {
         TooltipIconButton(Icons.Outlined.MoreVert, localized(MR.strings.label_more), onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (state == Download.State.ERROR) {
+                DropdownMenuItem(text = { Text(localized(MR.strings.action_retry)) }, onClick = {
+                    open = false
+                    manager.retry(download)
+                })
+                HorizontalDivider()
+            }
             DropdownMenuItem(text = { Text(localized(MR.strings.action_move_to_top)) }, onClick = {
                 open = false
                 manager.moveToTop(download)
