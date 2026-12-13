@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,12 +115,15 @@ import zoukan.desktop.ui.common.TooltipIconButton
 import zoukan.desktop.ui.common.checkRow
 import zoukan.desktop.ui.common.collectAsState
 import zoukan.desktop.ui.common.coverOutline
+import zoukan.desktop.ui.common.launchReporting
+import zoukan.desktop.ui.common.pushUnique
 import zoukan.desktop.ui.library.ClickKind
 import zoukan.desktop.ui.library.TriStateRow
 import zoukan.desktop.ui.library.selectableClick
 import zoukan.desktop.ui.manga.MangaScreen
 import zoukan.desktop.ui.reader.ReaderScreen
 import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.an_internal_error_occurred
 import zoukan.i18n.desktop.chapter
 import zoukan.i18n.desktop.chapter_subtitle_page
 import zoukan.i18n.desktop.clear
@@ -319,6 +323,8 @@ class HistoryScreenModel(
 fun HistoryTab(model: HistoryScreenModel) {
     val state by model.state.collectAsState()
     val navigator = LocalNavigator.currentOrThrow
+    val scope = rememberCoroutineScope()
+    var openJob by remember { mutableStateOf<Job?>(null) }
     val libraryToggle = rememberQuickLibraryToggle()
     val panorama by model.preferences.usePanoramaCover().let { p -> p.collectAsState() }
     var confirmClear by remember { mutableStateOf(false) }
@@ -376,17 +382,19 @@ fun HistoryTab(model: HistoryScreenModel) {
                                 when {
                                     kind == ClickKind.Range -> model.selectRange(item)
                                     kind == ClickKind.Toggle || state.selecting -> model.toggleSelection(item)
-                                    else -> model.screenModelScopeLaunch {
-                                        val chapterId = model.chapterToOpen(item)
-                                        if (chapterId != null) {
-                                            navigator.push(ReaderScreen(item.mangaId, chapterId))
-                                        } else {
-                                            Toasts.show(localized(DMR.strings.no_unread_chapters_left))
+                                    else -> if (openJob?.isActive != true) {
+                                        openJob = scope.launchReporting({ localized(DMR.strings.an_internal_error_occurred) }) {
+                                            val chapterId = model.chapterToOpen(item)
+                                            if (chapterId != null) {
+                                                navigator.pushUnique(ReaderScreen(item.mangaId, chapterId))
+                                            } else {
+                                                Toasts.show(localized(DMR.strings.no_unread_chapters_left))
+                                            }
                                         }
                                     }
                                 }
                             },
-                            onOpenManga = { navigator.push(MangaScreen(item.mangaId)) },
+                            onOpenManga = { navigator.pushUnique(MangaScreen(item.mangaId)) },
                             onAddToLibrary = { libraryToggle.toggle(Manga.create().copy(id = item.mangaId)) },
                             onRemove = { remove = listOf(item) },
                         )
@@ -565,10 +573,6 @@ private fun HistoryFilterDialog(preferences: HistoryPreferences, onDismiss: () -
             }
         },
     )
-}
-
-private fun HistoryScreenModel.screenModelScopeLaunch(block: suspend () -> Unit) {
-    screenModelScope.launch { block() }
 }
 
 private fun groupHistoryByDate(items: List<HistoryWithRelations>): List<Pair<java.time.LocalDate?, List<HistoryWithRelations>>> =

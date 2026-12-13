@@ -1,6 +1,10 @@
 package zoukan.desktop.ui.history
 
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -15,14 +19,17 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import cafe.adriel.voyager.core.model.screenModelScope
 import cafe.adriel.voyager.core.screen.Screen
+import cafe.adriel.voyager.core.screen.ScreenKey
 import cafe.adriel.voyager.navigator.Navigator
 import eu.kanade.domain.track.interactor.AddTracks
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -52,6 +59,7 @@ import tachiyomi.domain.category.interactor.SetMangaCategories
 import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.chapter.interactor.GetMergedChaptersByMangaId
+import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.history.interactor.GetHistory
 import tachiyomi.domain.history.interactor.GetNextChapters
 import tachiyomi.domain.history.interactor.RemoveHistory
@@ -83,10 +91,13 @@ import zoukan.desktop.db.DesktopDatabase
 import zoukan.desktop.db.DesktopSqliteDriver
 import zoukan.desktop.library.AddToLibrary
 import zoukan.desktop.testing.FreshInjekt
+import zoukan.desktop.testing.UserMessages
 import zoukan.desktop.testkit.TestPreferenceStore
 import zoukan.desktop.ui.common.Images
 import zoukan.desktop.ui.e2eEffectContext
+import zoukan.desktop.ui.reader.ReaderScreen
 import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.an_internal_error_occurred
 import zoukan.i18n.desktop.clear
 import zoukan.i18n.desktop.filter_filtered
 import zoukan.i18n.desktop.no_history_matches_the_filters
@@ -102,6 +113,7 @@ import java.io.File
 import java.util.Date
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Isolated Compose UI test for [HistoryTab] and [HistoryScreenModel] against SQLite:
@@ -337,6 +349,118 @@ class HistoryBehaviorTest {
                 }
                 onNodeWithContentDescription(localized(MR.strings.add_to_library)).performClick()
                 waitUntil(timeoutMillis = 10_000) { runBlocking { getManga.await(secondId) }?.favorite == true }
+            }
+        } finally {
+            model.onDispose()
+            runBlocking {
+                withTimeout(5_000) {
+                    val job = model.screenModelScope.coroutineContext[Job]!!
+                    job.cancelChildren()
+                    job.children.toList().joinAll()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `async history navigation is single-flight and cancels when HistoryTab leaves composition`() {
+        val now = System.currentTimeMillis()
+        val mangaId = runBlocking {
+            val mid = handler.awaitOneExecutable(true) {
+                mangasQueries.insert(
+                    source = 1L, url = "/singleflight", artist = null, author = null, description = null, genre = null,
+                    title = "Single Flight Entry", status = 0L, thumbnailUrl = null, favorite = true, lastUpdate = 0L, nextUpdate = 0L,
+                    calculateInterval = 0L, initialized = true, viewerFlags = 0L, chapterFlags = 0L, coverLastModified = 0L,
+                    dateAdded = 0L, updateStrategy = UpdateStrategy.ALWAYS_UPDATE, version = 0L, notes = "", memo = JsonObject(emptyMap()),
+                )
+                mangasQueries.selectLastInsertedRowId()
+            }
+            val chId = handler.awaitOneExecutable(true) {
+                chaptersQueries.insert(
+                    mangaId = mid, url = "/sf/1", name = "Chapter 1", scanlator = null, read = true, bookmark = false,
+                    lastPageRead = 0L, chapterNumber = 1.0, sourceOrder = 1L, dateFetch = now,
+                    dateUpload = now, version = 0L, memo = JsonObject(emptyMap()),
+                )
+                chaptersQueries.selectLastInsertedRowId()
+            }
+            upsertHistory.await(HistoryUpdate(chId, Date(now), 60_000L))
+            mid
+        }
+
+        val awaitCalls = AtomicInteger(0)
+        val gate = java.util.concurrent.atomic.AtomicReference(CompletableDeferred<List<Chapter>>())
+        val nextChapters = mockk<GetNextChapters> {
+            coEvery { await(any<Long>(), any<Long>(), any<Boolean>()) } coAnswers {
+                awaitCalls.incrementAndGet()
+                gate.get().await()
+            }
+        }
+        val model = HistoryScreenModel(getNextChapters = nextChapters)
+        var showHistory by mutableStateOf(true)
+        var navigator: Navigator? = null
+
+        try {
+            runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+                setContent {
+                    Navigator(
+                        object : Screen {
+                            override val key: ScreenKey = "history-host"
+
+                            @Composable
+                            override fun Content() {
+                                if (showHistory) HistoryTab(model) else Text("Other Tab")
+                            }
+                        },
+                    ) { nav ->
+                        navigator = nav
+                        val current = nav.lastItem
+                        if (current is ReaderScreen) Text("Reader ${current.mangaId}:${current.chapterId}") else current.Content()
+                    }
+                }
+                waitUntil(timeoutMillis = 10_000) { onAllNodesWithText("Single Flight Entry").fetchSemanticsNodes().isNotEmpty() }
+
+                // Rapid double click while chapterToOpen is suspended: single-flight runs once and pushes once
+                onNodeWithText("Single Flight Entry").performClick()
+                onNodeWithText("Single Flight Entry").performClick()
+                waitUntil(timeoutMillis = 5_000) { awaitCalls.get() == 1 }
+                waitForIdle()
+                awaitCalls.get() shouldBe 1
+
+                gate.get().complete(listOf(Chapter.create().copy(id = 999L, mangaId = mangaId)))
+                waitUntil(timeoutMillis = 5_000) { navigator!!.size == 2 }
+                (navigator!!.lastItem as ReaderScreen) shouldBe ReaderScreen(mangaId, 999L)
+
+                // Pop back, click again, then leave HistoryTab before chapterToOpen finishes
+                runOnUiThread { navigator!!.pop() }
+                waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("Single Flight Entry").fetchSemanticsNodes().isNotEmpty() }
+
+                gate.set(CompletableDeferred())
+                onNodeWithText("Single Flight Entry").performClick()
+                waitUntil(timeoutMillis = 5_000) { awaitCalls.get() == 2 }
+
+                runOnUiThread { showHistory = false }
+                waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("Other Tab").fetchSemanticsNodes().isNotEmpty() }
+                gate.get().complete(listOf(Chapter.create().copy(id = 1000L, mangaId = mangaId)))
+                waitForIdle()
+
+                navigator!!.size shouldBe 1
+
+                // A failure in chapterToOpen reports via launchReporting without cancelling scope for future opens
+                runOnUiThread { showHistory = true }
+                waitUntil(timeoutMillis = 5_000) { onAllNodesWithText("Single Flight Entry").fetchSemanticsNodes().isNotEmpty() }
+                UserMessages().use { messages ->
+                    val failingGate = CompletableDeferred<List<Chapter>>()
+                    failingGate.completeExceptionally(IllegalStateException("db failure"))
+                    gate.set(failingGate)
+                    onNodeWithText("Single Flight Entry").performClick()
+                    messages.awaitToast { it.startsWith(localized(DMR.strings.an_internal_error_occurred)) }
+                }
+                navigator!!.size shouldBe 1
+
+                gate.set(CompletableDeferred(listOf(Chapter.create().copy(id = 1001L, mangaId = mangaId))))
+                onNodeWithText("Single Flight Entry").performClick()
+                waitUntil(timeoutMillis = 5_000) { navigator!!.size == 2 }
+                (navigator!!.lastItem as ReaderScreen) shouldBe ReaderScreen(mangaId, 1001L)
             }
         } finally {
             model.onDispose()

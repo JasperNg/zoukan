@@ -123,6 +123,7 @@ import zoukan.desktop.ui.common.TooltipIconButton
 import zoukan.desktop.ui.common.collectAsState
 import zoukan.desktop.ui.common.coverOutline
 import zoukan.desktop.ui.common.launchReporting
+import zoukan.desktop.ui.common.pushUnique
 import zoukan.desktop.ui.common.rememberContextMenuState
 import zoukan.desktop.ui.downloads.DownloadIndicator
 import zoukan.desktop.ui.downloads.DownloadsButton
@@ -431,7 +432,7 @@ fun UpdatesTab(model: UpdatesScreenModel) {
             ScreenHeader(localized(MR.strings.label_recent_updates), subtitle = localized(DMR.strings.new_chapters_in_your_library_from), showBack = false) {
                 UpdatesFilterButton(model, state.filters)
                 // Android's Updates toolbar opens Upcoming from its calendar button
-                TooltipIconButton(Icons.Outlined.CalendarMonth, localized(MR.strings.action_view_upcoming), onClick = { navigator.push(UpcomingScreen) })
+                TooltipIconButton(Icons.Outlined.CalendarMonth, localized(MR.strings.action_view_upcoming), onClick = { navigator.pushUnique(UpcomingScreen) })
                 DownloadsButton()
                 TooltipIconButton(Icons.Outlined.Refresh, localized(MR.strings.action_update_library), onClick = model::refresh, enabled = !updating)
             }
@@ -481,10 +482,10 @@ fun UpdatesTab(model: UpdatesScreenModel) {
                                 when {
                                     kind == ClickKind.Range -> model.selectRange(item)
                                     kind == ClickKind.Toggle || state.selecting -> model.toggleSelection(item)
-                                    else -> navigator.push(ReaderScreen(item.mangaId, item.chapterId))
+                                    else -> navigator.pushUnique(ReaderScreen(item.mangaId, item.chapterId))
                                 }
                             },
-                            onOpenManga = { navigator.push(MangaScreen(item.mangaId)) },
+                            onOpenManga = { navigator.pushUnique(MangaScreen(item.mangaId)) },
                             onRead = { model.setRead(item, !item.read) },
                             onDownload = { model.download(listOf(item)) },
                             onCancelDownload = { model.cancelDownload(item) },
@@ -500,8 +501,8 @@ fun UpdatesTab(model: UpdatesScreenModel) {
                                 item = item,
                                 targets = if (selected) state.selectedItems else listOf(item),
                                 selected = selected,
-                                onOpen = { navigator.push(ReaderScreen(item.mangaId, item.chapterId)) },
-                                onOpenManga = { navigator.push(MangaScreen(item.mangaId)) },
+                                onOpen = { navigator.pushUnique(ReaderScreen(item.mangaId, item.chapterId)) },
+                                onOpenManga = { navigator.pushUnique(MangaScreen(item.mangaId)) },
                                 onDeleteDownloads = { confirmDelete = it },
                             )
                         }

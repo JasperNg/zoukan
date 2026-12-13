@@ -128,6 +128,7 @@ import zoukan.desktop.ui.common.SearchField
 import zoukan.desktop.ui.common.SelectionBar
 import zoukan.desktop.ui.common.TooltipIconButton
 import zoukan.desktop.ui.common.checkRow
+import zoukan.desktop.ui.common.pushUnique
 import zoukan.desktop.ui.common.verticalScrollWithBar
 import zoukan.desktop.ui.downloads.DownloadsButton
 import zoukan.desktop.ui.manga.MangaScreen
@@ -211,7 +212,7 @@ fun LibraryTab(model: LibraryScreenModel) {
                     // In the library's order, as the Android app's selection
                     val ids = (state.visible.map { it.id }.filter { it in state.selection } + state.selection).distinct()
                     model.clearSelection()
-                    navigator.push(MigrationConfigScreen(ids))
+                    navigator.pushUnique(MigrationConfigScreen(ids))
                 },
                 // ZOUKAN <--
                 // KMK -->
@@ -220,7 +221,7 @@ fun LibraryTab(model: LibraryScreenModel) {
                     if (selectedManga.size == 1) {
                         // Invoke merging for this manga
                         model.clearSelection()
-                        navigator.push(pickScreen(selectedManga.first(), merge = true))
+                        navigator.pushUnique(pickScreen(selectedManga.first(), merge = true))
                     } else if (selectedManga.isNotEmpty()) {
                         // Invoke multiple merge
                         model.clearSelection()
@@ -258,7 +259,7 @@ fun LibraryTab(model: LibraryScreenModel) {
                 )
                 DownloadsButton()
                 // ZOUKAN -->
-                TooltipIconButton(Icons.Outlined.QueryStats, localized(MR.strings.label_stats), onClick = { navigator.push(StatsScreen) })
+                TooltipIconButton(Icons.Outlined.QueryStats, localized(MR.strings.label_stats), onClick = { navigator.pushUnique(StatsScreen) })
                 // ZOUKAN <--
                 TooltipIconButton(
                     Icons.Outlined.Refresh,
@@ -273,7 +274,7 @@ fun LibraryTab(model: LibraryScreenModel) {
                             text = { Text(localized(DMR.strings.open_a_random_entry)) },
                             onClick = {
                                 moreMenu = false
-                                model.randomEntry()?.let { navigator.push(MangaScreen(it)) }
+                                model.randomEntry()?.let { navigator.pushUnique(MangaScreen(it)) }
                             },
                         )
                         DropdownMenuItem(
@@ -287,14 +288,14 @@ fun LibraryTab(model: LibraryScreenModel) {
                             text = { Text(localized(MR.strings.action_edit_categories)) },
                             onClick = {
                                 moreMenu = false
-                                navigator.push(CategoryScreen)
+                                navigator.pushUnique(CategoryScreen)
                             },
                         )
                         DropdownMenuItem(
                             text = { Text(localized(KMR.strings.option_label_library_update_errors)) },
                             onClick = {
                                 moreMenu = false
-                                navigator.push(UpdateErrorsScreen)
+                                navigator.pushUnique(UpdateErrorsScreen)
                             },
                         )
                         // ZOUKAN -->
@@ -351,7 +352,7 @@ fun LibraryTab(model: LibraryScreenModel) {
             visible.isEmpty() -> Column(Modifier.fillMaxSize()) {
                 // As Android's LibraryPager: the global search above the empty results
                 if (state.query.isNotEmpty()) {
-                    GlobalSearchItem(state.query, { navigator.push(GlobalSearchScreen(state.query)) }, Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
+                    GlobalSearchItem(state.query, { navigator.pushUnique(GlobalSearchScreen(state.query)) }, Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp))
                 }
                 EmptyScreen(
                     if (state.query.isNotBlank()) localized(DMR.strings.nothing_matches, state.query) else localized(DMR.strings.no_entries_match_the_filters),
@@ -361,7 +362,7 @@ fun LibraryTab(model: LibraryScreenModel) {
             else -> LibraryContent(
                 // ZOUKAN -->
                 searchQuery = state.query,
-                onGlobalSearch = { navigator.push(GlobalSearchScreen(state.query)) },
+                onGlobalSearch = { navigator.pushUnique(GlobalSearchScreen(state.query)) },
                 // ZOUKAN <--
                 items = visible,
                 settings = settings,
@@ -370,13 +371,13 @@ fun LibraryTab(model: LibraryScreenModel) {
                     when {
                         kind == ClickKind.Range -> model.selectRange(item.id)
                         kind == ClickKind.Toggle || state.selection.isNotEmpty() -> model.toggleSelection(item.id)
-                        else -> navigator.push(MangaScreen(item.id))
+                        else -> navigator.pushUnique(MangaScreen(item.id))
                     }
                 },
                 onContinue = { item ->
                     scope.launch {
                         val chapter = model.nextChapter(item.id)
-                        if (chapter != null) navigator.push(ReaderScreen(item.id, chapter.id)) else Toasts.show(localized(DMR.strings.no_unread_chapters))
+                        if (chapter != null) navigator.pushUnique(ReaderScreen(item.id, chapter.id)) else Toasts.show(localized(DMR.strings.no_unread_chapters))
                     }
                 },
                 contextMenu = { item, menu ->
@@ -389,11 +390,11 @@ fun LibraryTab(model: LibraryScreenModel) {
                         item = item,
                         ids = ids,
                         selected = item.id in state.selection,
-                        onOpen = { navigator.push(MangaScreen(item.id)) },
+                        onOpen = { navigator.pushUnique(MangaScreen(item.id)) },
                         onContinue = {
                             scope.launch {
                                 val chapter = model.nextChapter(item.id)
-                                if (chapter != null) navigator.push(ReaderScreen(item.id, chapter.id)) else Toasts.show(localized(DMR.strings.no_unread_chapters))
+                                if (chapter != null) navigator.pushUnique(ReaderScreen(item.id, chapter.id)) else Toasts.show(localized(DMR.strings.no_unread_chapters))
                             }
                         },
                         onCategories = { model.openDialog(LibraryDialog.Categories(ids)) },
@@ -402,7 +403,7 @@ fun LibraryTab(model: LibraryScreenModel) {
                         onMigrate = {
                             val ordered = state.visible.map { it.id }.filter { it in ids }.ifEmpty { ids.toList() }
                             if (ids == state.selection) model.clearSelection()
-                            navigator.push(MigrationConfigScreen(ordered))
+                            navigator.pushUnique(MigrationConfigScreen(ordered))
                         },
                     )
                 },
@@ -436,7 +437,7 @@ fun LibraryTab(model: LibraryScreenModel) {
             val close = { remove: Boolean ->
                 if (remove) model.removeMangas(dialog.mergingMangas)
                 model.dismissDialog()
-                navigator.push(MangaScreen(dialog.mergedMangaId))
+                navigator.pushUnique(MangaScreen(dialog.mergedMangaId))
             }
             AlertDialog(
                 onDismissRequest = { close(false) },
@@ -453,7 +454,7 @@ fun LibraryTab(model: LibraryScreenModel) {
                 model.dismissDialog()
                 model.clearSelection()
                 // The screen runs the search and shows its progress
-                navigator.push(CommonRecommendsScreen(dialog.manga.map { it.id }))
+                navigator.pushUnique(CommonRecommendsScreen(dialog.manga.map { it.id }))
             },
         )
         // SY <--

@@ -15,6 +15,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +47,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
+import cafe.adriel.voyager.core.screen.Screen
+import cafe.adriel.voyager.core.screen.ScreenKey
+import cafe.adriel.voyager.navigator.Navigator
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -648,6 +652,35 @@ class CommonUiControlsAndSelectionTest {
             waitUntil(timeoutMillis = 5_000) {
                 loadedSize == (4 to 4) &&
                     onAllNodesWithTag("cover-error", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+            }
+        }
+    }
+
+    @Nested
+    inner class NavigatorPushUnique {
+
+        private inner class KeyedScreen(override val key: ScreenKey) : Screen {
+            @Composable
+            override fun Content() = Unit
+        }
+
+        @Test
+        fun `pushUnique skips duplicate screen key on top of stack and pushes distinct keys`() = runDesktopComposeUiTest {
+            var navigator: Navigator? = null
+            setContent {
+                Navigator(KeyedScreen("home")) { navigator = it }
+            }
+            waitForIdle()
+
+            runOnUiThread {
+                val nav = navigator!!
+                nav.pushUnique(KeyedScreen("manga-1"))
+                nav.pushUnique(KeyedScreen("manga-1"))
+                nav.items.map { it.key } shouldBe listOf("home", "manga-1")
+
+                nav.pushUnique(KeyedScreen("manga-2"))
+                nav.pushUnique(KeyedScreen("manga-1"))
+                nav.items.map { it.key } shouldBe listOf("home", "manga-1", "manga-2", "manga-1")
             }
         }
     }

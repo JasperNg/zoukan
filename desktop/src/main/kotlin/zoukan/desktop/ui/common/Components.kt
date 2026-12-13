@@ -48,7 +48,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import coil3.compose.AsyncImage
 import tachiyomi.i18n.MR
@@ -246,4 +248,9 @@ fun Tooltip(label: String, modifier: Modifier = Modifier, content: @Composable (
 fun Modifier.coverOutline(shape: Shape): Modifier {
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     return border(1.dp, (if (dark) Color.White else Color.Black).copy(alpha = 0.1f), shape)
+}
+
+/** Pushes [screen] unless a screen with the same [Screen.key] is already on top of the stack. */
+fun Navigator.pushUnique(screen: Screen) {
+    if (items.lastOrNull()?.key != screen.key) push(screen)
 }
