@@ -41,6 +41,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -355,9 +360,18 @@ private fun CategoryNameDialog(
     onConfirm: (String) -> Unit,
 ) {
     var name by remember { mutableStateOf(initial) }
+    var submitted by remember { mutableStateOf(false) }
     val changed = name != initial
     val exists = changed && name in existing
+    val valid = name.isNotEmpty() && changed && !exists
     val focusRequester = remember { FocusRequester() }
+    val submit = {
+        if (valid && !submitted) {
+            submitted = true
+            onConfirm(name)
+            onDismiss()
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -369,16 +383,23 @@ private fun CategoryNameDialog(
                 supportingText = { Text(if (name.isNotEmpty() && exists) localized(MR.strings.error_category_exists) else localized(MR.strings.information_required_plain)) },
                 isError = name.isNotEmpty() && exists,
                 singleLine = true,
-                modifier = Modifier.focusRequester(focusRequester).testTag("category-name"),
+                modifier = Modifier
+                    .focusRequester(focusRequester)
+                    .testTag("category-name")
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+                            submit()
+                            true
+                        } else {
+                            false
+                        }
+                    },
             )
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotEmpty() && changed && !exists,
-                onClick = {
-                    onConfirm(name)
-                    onDismiss()
-                },
+                enabled = valid,
+                onClick = submit,
                 modifier = Modifier.testTag("category-confirm"),
             ) { Text(confirmLabel) }
         },

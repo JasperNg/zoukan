@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.core.screen.ScreenKey
@@ -147,6 +156,20 @@ private fun SortTagRow(tag: String, canMoveUp: Boolean, canMoveDown: Boolean, on
 @Composable
 private fun AddTagDialog(onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
+    var submitted by remember { mutableStateOf(false) }
+    val valid = name.isNotBlank()
+    val focusRequester = remember { FocusRequester() }
+    val submit = {
+        if (valid && !submitted) {
+            when (Injekt.get<CreateSortTag>().await(name)) {
+                CreateSortTag.Result.TagExists -> Toasts.show(localized(SYMR.strings.error_tag_exists))
+                CreateSortTag.Result.Success -> {
+                    submitted = true
+                    onDismiss()
+                }
+            }
+        }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(localized(DMR.strings.add_tag)) },
@@ -158,20 +181,32 @@ private fun AddTagDialog(onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text(localized(DMR.strings.tag)) }, singleLine = true)
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(localized(DMR.strings.tag)) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .focusRequester(focusRequester)
+                        .testTag("sort-tag-name")
+                        .onPreviewKeyEvent { event ->
+                            if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+                                submit()
+                                true
+                            } else {
+                                false
+                            }
+                        },
+                )
             }
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotBlank(),
-                onClick = {
-                    when (Injekt.get<CreateSortTag>().await(name)) {
-                        CreateSortTag.Result.TagExists -> Toasts.show(localized(SYMR.strings.error_tag_exists))
-                        CreateSortTag.Result.Success -> onDismiss()
-                    }
-                },
+                enabled = valid,
+                onClick = submit,
             ) { Text(localized(MR.strings.action_add)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) } },
     )
+    LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
 }

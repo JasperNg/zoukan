@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -15,13 +16,19 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.rightClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import cafe.adriel.voyager.navigator.Navigator
+import eu.kanade.domain.manga.interactor.CreateSortTag
+import eu.kanade.domain.manga.interactor.DeleteSortTag
+import eu.kanade.domain.manga.interactor.GetSortTag
+import eu.kanade.domain.manga.interactor.ReorderSortTag
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.floats.shouldBeGreaterThan
@@ -74,6 +81,7 @@ import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_delete
 import tachiyomi.i18n.action_rename_category
 import tachiyomi.i18n.action_retry
+import tachiyomi.i18n.error_category_exists
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.i18n.kmk.action_hide
 import tachiyomi.i18n.kmk.info_empty_library_update_errors
@@ -91,6 +99,8 @@ import zoukan.desktop.ui.category.CategoryScreen
 import zoukan.desktop.ui.common.Images
 import zoukan.desktop.ui.e2eEffectContext
 import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.add_a_tag
+import zoukan.i18n.desktop.add_tag
 import zoukan.i18n.desktop.clear_selection
 import zoukan.i18n.desktop.selected
 import java.io.File
@@ -226,6 +236,97 @@ class LibraryAndCategoriesBehaviorTest {
                 waitUntil(timeoutMillis = 10_000) { userCategories().map { it.name } == listOf("Reading") }
                 waitUntil(timeoutMillis = 10_000) { libraryPrefs.defaultCategory().get() == -1 }
                 runBlocking { setMangaCategories.await(0L, emptyList()) }
+            }
+        }
+
+        @Test
+        fun `category name dialog submits valid input on Enter and NumPadEnter while respecting validation`() {
+            val categoryRepo = CategoryRepositoryImpl(handler)
+            val getCategories = GetCategories(categoryRepo)
+            Injekt.addSingleton(getCategories)
+            Injekt.addSingleton(CreateCategoryWithName(categoryRepo, libraryPrefs))
+            Injekt.addSingleton(DeleteCategory(categoryRepo, libraryPrefs, DownloadPreferences(store)))
+            Injekt.addSingleton(ReorderCategory(categoryRepo))
+            Injekt.addSingleton(RenameCategory(categoryRepo))
+            Injekt.addSingleton(HideCategory(categoryRepo))
+
+            fun userCategories() = runBlocking { getCategories.await() }.filterNot { it.isSystemCategory }
+
+            runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+                setContent { Navigator(CategoryScreen) }
+                waitForIdle()
+
+                // Empty name: Enter does not submit or dismiss
+                onNodeWithTag("category-add").performClick()
+                waitForIdle()
+                onNodeWithTag("category-name").performKeyInput { pressKey(Key.Enter) }
+                waitForIdle()
+                onNodeWithTag("category-name").assertExists()
+                userCategories().size shouldBe 0
+
+                // Valid name: Enter creates category and dismisses
+                onNodeWithTag("category-name").performTextInput("Reading")
+                onNodeWithTag("category-name").performKeyInput { pressKey(Key.Enter) }
+                waitUntil(timeoutMillis = 10_000) { userCategories().map { it.name } == listOf("Reading") }
+                onAllNodesWithTag("category-name").fetchSemanticsNodes().size shouldBe 0
+
+                // Duplicate name: NumPadEnter does not submit or dismiss
+                onNodeWithTag("category-add").performClick()
+                waitForIdle()
+                onNodeWithTag("category-name").performTextInput("Reading")
+                onNodeWithTag("category-name").performKeyInput { pressKey(Key.NumPadEnter) }
+                waitForIdle()
+                onNodeWithText(localized(MR.strings.error_category_exists)).assertExists()
+                userCategories().map { it.name } shouldBe listOf("Reading")
+
+                // Valid new name: NumPadEnter creates category and dismisses
+                onNodeWithTag("category-name").performTextClearance()
+                onNodeWithTag("category-name").performTextInput("Later")
+                onNodeWithTag("category-name").performKeyInput { pressKey(Key.NumPadEnter) }
+                waitUntil(timeoutMillis = 10_000) { userCategories().map { it.name } == listOf("Reading", "Later") }
+            }
+        }
+
+        @Test
+        fun `add sort tag dialog submits valid tag on Enter and NumPadEnter while respecting blank and duplicate checks`() {
+            val getSortTag = GetSortTag(libraryPrefs)
+            Injekt.addSingleton(getSortTag)
+            Injekt.addSingleton(CreateSortTag(libraryPrefs, getSortTag))
+            Injekt.addSingleton(ReorderSortTag(libraryPrefs, getSortTag))
+            Injekt.addSingleton(DeleteSortTag(libraryPrefs, getSortTag))
+
+            runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+                setContent { Navigator(SortTagScreen) }
+                waitForIdle()
+
+                // Blank tag: Enter does not submit or dismiss
+                onNodeWithText(localized(DMR.strings.add_a_tag)).performClick()
+                waitForIdle()
+                onNodeWithTag("sort-tag-name").performKeyInput { pressKey(Key.Enter) }
+                waitForIdle()
+                onNodeWithText(localized(DMR.strings.add_tag)).assertExists()
+                getSortTag.await() shouldBe emptyList()
+
+                // Valid tag: Enter creates tag and dismisses
+                onNodeWithTag("sort-tag-name").performTextInput("female: glasses")
+                onNodeWithTag("sort-tag-name").performKeyInput { pressKey(Key.Enter) }
+                waitUntil(timeoutMillis = 10_000) { getSortTag.await() == listOf("female: glasses") }
+                onAllNodesWithTag("sort-tag-name").fetchSemanticsNodes().size shouldBe 0
+
+                // Duplicate tag: Enter keeps dialog open
+                onNodeWithContentDescription(localized(DMR.strings.add_a_tag)).performClick()
+                waitForIdle()
+                onNodeWithTag("sort-tag-name").performTextInput("female: glasses")
+                onNodeWithTag("sort-tag-name").performKeyInput { pressKey(Key.Enter) }
+                waitForIdle()
+                onNodeWithText(localized(DMR.strings.add_tag)).assertExists()
+                getSortTag.await() shouldBe listOf("female: glasses")
+
+                // Valid second tag: NumPadEnter creates tag and dismisses
+                onNodeWithTag("sort-tag-name").performTextClearance()
+                onNodeWithTag("sort-tag-name").performTextInput("male: glasses")
+                onNodeWithTag("sort-tag-name").performKeyInput { pressKey(Key.NumPadEnter) }
+                waitUntil(timeoutMillis = 10_000) { getSortTag.await() == listOf("female: glasses", "male: glasses") }
             }
         }
 

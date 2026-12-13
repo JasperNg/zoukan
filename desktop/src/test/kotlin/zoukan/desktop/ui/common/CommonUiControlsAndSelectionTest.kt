@@ -1,5 +1,6 @@
 package zoukan.desktop.ui.common
 
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
@@ -15,9 +16,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -26,6 +35,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -509,6 +522,83 @@ class CommonUiControlsAndSelectionTest {
             bulk.resolveDuplicates(skip = true)
             bulk.active shouldBe false
             bulk.selection.isEmpty() shouldBe true
+        }
+    }
+
+    @Nested
+    inner class SearchFieldBehavior {
+
+        @Test
+        fun `Escape clears non-empty text first, then clears focus when empty without trapping`() {
+            assertEscapeAndEnter(filter = false)
+            assertEscapeAndEnter(filter = true)
+        }
+
+        private fun assertEscapeAndEnter(filter: Boolean) = runDesktopComposeUiTest {
+            var query by mutableStateOf("")
+            var parentEscapes = 0
+            var searches = 0
+            var fieldHasFocus = false
+            setContent {
+                Column(
+                    Modifier.onKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                            parentEscapes++
+                            true
+                        } else {
+                            false
+                        }
+                    },
+                ) {
+                    Box(Modifier.size(20.dp).focusable().testTag("outside"))
+                    SearchField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = "Search",
+                        modifier = Modifier.testTag("search-field").onFocusChanged { fieldHasFocus = it.hasFocus },
+                        onSearch = { searches++ },
+                        filter = filter,
+                    )
+                }
+            }
+            waitForIdle()
+
+            // Focus SearchField, type text, and verify Enter / NumPadEnter submit
+            onNodeWithTag("search-field").performClick()
+            waitForIdle()
+            onNodeWithTag("search-field").assertIsFocused()
+            fieldHasFocus shouldBe true
+
+            onNodeWithTag("search-field").performTextInput("manga")
+            waitForIdle()
+            query shouldBe "manga"
+
+            onNodeWithTag("search-field").performKeyInput { pressKey(Key.Enter) }
+            onNodeWithTag("search-field").performKeyInput { pressKey(Key.NumPadEnter) }
+            waitForIdle()
+            searches shouldBe 2
+
+            // First Escape clears query while keeping focus
+            onNodeWithTag("search-field").performKeyInput { pressKey(Key.Escape) }
+            waitForIdle()
+            query shouldBe ""
+            onNodeWithTag("search-field").assertIsFocused()
+            fieldHasFocus shouldBe true
+            parentEscapes shouldBe 0
+
+            // Second Escape on empty focused SearchField clears focus and consumes Escape
+            onNodeWithTag("search-field").performKeyInput { pressKey(Key.Escape) }
+            waitForIdle()
+            onNodeWithTag("search-field").assertIsNotFocused()
+            fieldHasFocus shouldBe false
+            parentEscapes shouldBe 0
+
+            // Escape on an outside focused node is not swallowed by SearchField
+            onNodeWithTag("outside").performSemanticsAction(SemanticsActions.RequestFocus)
+            waitForIdle()
+            onNodeWithTag("outside").performKeyInput { pressKey(Key.Escape) }
+            waitForIdle()
+            parentEscapes shouldBe 1
         }
     }
 }
