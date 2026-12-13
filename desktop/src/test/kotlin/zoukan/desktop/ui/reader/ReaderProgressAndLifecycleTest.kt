@@ -414,11 +414,12 @@ class ReaderProgressAndLifecycleTest {
 
             withContext(Dispatchers.Main) { ScreenModelStore.onDispose(screen) }
 
-            page0.state.value shouldBe ReaderPage.State.Queued
+            page0.state.value shouldBe ReaderPage.State.Ready(image0)
             image0.slices.shouldBeEmpty()
             page0.bytes.shouldNotBeNull().contentEquals(bytes0) shouldBe true
 
-            page1.state.value shouldBe ReaderPage.State.Queued
+            // Attached page stays Ready and keeps its slices during fade-out until detached
+            page1.state.value shouldBe ReaderPage.State.Ready(image1)
             image1.slices.isNotEmpty() shouldBe true
             image1.detach()
             image1.slices.shouldBeEmpty()

@@ -1,6 +1,7 @@
 package zoukan.desktop.ui.reader
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
@@ -17,8 +18,10 @@ import cafe.adriel.voyager.navigator.Navigator
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.types.shouldNotBeInstanceOf
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.longs.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
@@ -111,6 +114,7 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -456,6 +460,61 @@ class PageLoaderAndDecodingTest {
             loader.resetForNewChapter(chapterPages)
             advanceUntilIdle()
             verify(exactly = 1) { format.close() }
+        }
+
+        @Test
+        fun `in-flight decode finishing after dispose releases decoded image without storing it`() = runBlocking<Unit> {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val decodeStarted = CompletableDeferred<Unit>()
+                val allowFinish = CountDownLatch(1)
+                val createdImage = AtomicReference<PageImage?>()
+                val createdBitmap = AtomicReference<Bitmap?>()
+                val chapterPages = pages(1)
+                val loader = PageLoader(
+                    scope = scope,
+                    appScope = appScope,
+                    readerThreads = 1,
+                    preloadSize = { 1 },
+                    instantRetry = { false },
+                    cropBorders = { false },
+                    ioDispatcher = Dispatchers.Default,
+                    mainDispatcher = Dispatchers.Default,
+                    fetchOnlinePage = { _, _ -> byteArrayOf(1) },
+                    decodeImage = { _, _, _ ->
+                        decodeStarted.complete(Unit)
+                        while (true) {
+                            try {
+                                if (allowFinish.await(5, TimeUnit.SECONDS)) break
+                            } catch (_: InterruptedException) {
+                                // Native decoders ignore thread interruption and still return a decoded image
+                            }
+                        }
+                        val bitmap = Bitmap().apply { allocN32Premul(8, 8) }
+                        createdBitmap.set(bitmap)
+                        PageImage(8, 8, listOf(bitmap.asComposeImageBitmap()), owned = listOf(bitmap)).also {
+                            createdImage.set(it)
+                        }
+                    },
+                )
+                loader.attachChapter(chapterPages, stubSource(), aggressivePrefetch = false)
+
+                loader.loadPage(0)
+                decodeStarted.await()
+
+                loader.dispose(chapterPages)
+                allowFinish.countDown()
+
+                Await.until("decode image released", 5_000) {
+                    createdBitmap.get()?.isClosed == true
+                }
+                createdImage.get().shouldNotBeNull().slices.shouldBeEmpty()
+                chapterPages[0].state.value.shouldNotBeInstanceOf<ReaderPage.State.Ready>()
+            } finally {
+                scope.cancel()
+                appScope.cancel()
+            }
         }
     }
 

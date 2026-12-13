@@ -589,8 +589,8 @@ class ReaderScreenModel(
                 upsertHistory.await(HistoryUpdate(chapter.id, Date(), duration))
             }
         }
+        pageLoader.dispose(state.value.pages)
         super.onDispose()
-        state.value.pages.forEach { it.release() }
     }
 
     // ZOUKAN -->

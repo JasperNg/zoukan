@@ -75,6 +75,11 @@ class ReaderPage(val index: Int, val page: Page) {
         if (current is State.Ready && _state.compareAndSet(current, State.Queued)) current.image.release()
     }
 
+    /** Marks any Ready [PageImage] released without mutating [state], so a fading screen keeps showing until detached. */
+    fun releaseImage() {
+        (state.value as? State.Ready)?.image?.release()
+    }
+
     fun rememberSize(width: Int, height: Int) {
         decodedHeight = height
         decodedWidth = width
@@ -142,6 +147,11 @@ internal class PageLoader(
     @Volatile
     private var viewportWidth = 0
 
+    private val disposeLock = Any()
+
+    @Volatile
+    private var disposed = false
+
     private var prefetchJob: Job? = null
 
     fun setChapterFormat(format: LocalFormat?) {
@@ -189,8 +199,20 @@ internal class PageLoader(
         visiblePages = visible
     }
 
+    fun dispose(targetPages: List<ReaderPage> = pages) {
+        synchronized(disposeLock) {
+            disposed = true
+            targetPages.forEach { it.releaseImage() }
+        }
+        pageJobs.values.forEach { it.cancel() }
+        pageJobs.clear()
+        prefetchJob?.cancel()
+        prefetchJob = null
+    }
+
     /** Loads the pages around [center] and releases decoded images far from it. */
     fun requestPages(center: Int) {
+        if (disposed) return
         val currentPages = pages
         val ahead = preloadSize().coerceIn(1, 50)
         val keepAhead = maxOf(KEEP_AHEAD, ahead + 2)
@@ -220,6 +242,7 @@ internal class PageLoader(
     }
 
     fun loadPage(index: Int, retry: Boolean = false, attempt: Int = 0) {
+        if (disposed) return
         val page = pages.getOrNull(index) ?: return
         val current = page.state.value
         if (current is ReaderPage.State.Ready || current is ReaderPage.State.Loading) return
@@ -243,28 +266,35 @@ internal class PageLoader(
                 // Interruptible: a load cancelled while it waits at PageImage's decode gate leaves
                 // the queue instead of decoding a page nobody waits for
                 val image = decodes.withPermit { runInterruptible { decodeImage(bytes, cropBorders(), maxWidth) } }
-                if (!isActive || !owns()) {
+                if (disposed || !isActive || !owns()) {
                     image.release()
                     ensureActive()
+                    return@launch
                 }
                 if (image.width > image.height) {
                     onWidePage(index, page)
                 }
-                if (owns()) {
-                    page.rememberSize(image.width, image.height)
-                    page.setState(ReaderPage.State.Ready(image))
-                } else {
+                val stored = synchronized(disposeLock) {
+                    if (disposed || !isActive || !owns()) {
+                        false
+                    } else {
+                        page.rememberSize(image.width, image.height)
+                        page.setState(ReaderPage.State.Ready(image))
+                        true
+                    }
+                }
+                if (!stored) {
                     image.release()
                 }
             } catch (e: CancellationException) {
                 // A newer load (Boost page) owns the page now, and its state is not this load's to reset
-                if (owns()) page.setState(ReaderPage.State.Queued)
+                if (!disposed && owns()) page.setState(ReaderPage.State.Queued)
                 throw e
             } catch (e: Throwable) {
                 // A cancelled download can fail with an I/O error ("Canceled"): that is no page error.
                 // The page is an error before a fatal error goes on: a page left loading is never
                 // loaded again, and "Retry" passes over it
-                val ours = isActive && owns()
+                val ours = !disposed && isActive && owns()
                 if (ours) {
                     page.bytes = null
                     page.setState(ReaderPage.State.Error(errorMessage(e)))
