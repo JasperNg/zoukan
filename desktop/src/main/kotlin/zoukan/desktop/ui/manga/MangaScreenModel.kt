@@ -12,6 +12,8 @@ import exh.source.MERGED_SOURCE_ID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -235,6 +237,7 @@ class MangaScreenModel(
         /** The side of the chapter list the Resume button docks to */
         val readButtonAtStart: Boolean = false,
         // ZOUKAN <--
+        val sortedChapters: List<Chapter> = emptyList(),
     ) {
         val isLocal: Boolean get() = manga?.source == LocalSource.ID
 
@@ -249,11 +252,6 @@ class MangaScreenModel(
         /** Whether a filter of the chapter settings hides chapters, which tints its button */
         val filterActive: Boolean
             get() = scanlatorFilterActive || manga?.let { ChapterSettings.filtered(it, downloadedOnly) } == true
-
-        /** The chapters the list shows: filtered and sorted by the entry's chapter settings */
-        val sortedChapters: List<Chapter> by lazy {
-            manga?.let { ChapterSettings.apply(it, chapters, excludedScanlators, downloaded, isLocal, downloadedOnly) } ?: chapters
-        }
 
         /**
          * The chapter "Continue" or "Start" opens: the first unread one in reading order among
@@ -271,6 +269,15 @@ class MangaScreenModel(
             get() = chapters.any { it.read || it.lastPageRead > 0 }
     }
 
+    private data class ChapterViewInput(
+        val manga: Manga? = null,
+        val chapters: List<Chapter> = emptyList(),
+        val source: Source? = null,
+        val excludedScanlators: Set<String> = emptySet(),
+        val downloaded: Set<Long> = emptySet(),
+        val downloadedOnly: Boolean = false,
+    )
+
     private var firstLoad = true
 
     /**
@@ -278,8 +285,34 @@ class MangaScreenModel(
      * the init blocks: the entry can load (and check its downloads) before the constructor ends.
      */
     private val downloadedCheck = AtomicInteger()
+    private val chapterInputs = MutableStateFlow(ChapterViewInput())
 
     init {
+        screenModelScope.launch(Dispatchers.Default) {
+            chapterInputs.collectLatest { input ->
+                val sorted = input.manga?.let {
+                    ChapterSettings.apply(
+                        it,
+                        input.chapters,
+                        input.excludedScanlators,
+                        input.downloaded,
+                        it.source == LocalSource.ID,
+                        input.downloadedOnly,
+                    )
+                } ?: input.chapters
+                mutableState.update { current ->
+                    current.copy(
+                        manga = input.manga,
+                        chapters = input.chapters,
+                        source = input.source,
+                        excludedScanlators = input.excludedScanlators,
+                        downloaded = input.downloaded,
+                        downloadedOnly = input.downloadedOnly,
+                        sortedChapters = sorted,
+                    )
+                }
+            }
+        }
         screenModelScope.launch {
             // ZOUKAN -->
             // The entry can be gone when the screen opens, or be deleted while it is open: show
@@ -310,16 +343,15 @@ class MangaScreenModel(
             getMangaWithChapters.subscribe(mangaId)
         }
         flow.collect { (manga, chapters) ->
-            mutableState.update {
-                it.copy(manga = manga, chapters = chapters, source = sourceManager.get(manga.source))
-            }
-            updateDownloaded()
+            val source = sourceManager.get(manga.source)
+            chapterInputs.update { it.copy(manga = manga, chapters = chapters, source = source) }
+            updateDownloaded(manga, chapters)
             if (firstLoad) {
                 firstLoad = false
                 // An entry outside the library takes the default chapter settings, as on Android
                 if (!manga.favorite) chapterSettings.reset(manga)
                 if (!manga.initialized || chapters.isEmpty()) {
-                    refresh(fetchDetails = !manga.initialized || manga.thumbnailUrl.isNullOrBlank(), manualFetch = false)
+                    refresh(manga, fetchDetails = !manga.initialized || manga.thumbnailUrl.isNullOrBlank(), manualFetch = false)
                 }
             }
         }
@@ -333,7 +365,7 @@ class MangaScreenModel(
         // ZOUKAN -->
         screenModelScope.launch {
             chapterSettings.excludedScanlators(mangaId).collect { excluded ->
-                mutableState.update { it.copy(excludedScanlators = excluded) }
+                chapterInputs.update { it.copy(excludedScanlators = excluded) }
             }
         }
         screenModelScope.launch {
@@ -358,7 +390,7 @@ class MangaScreenModel(
         }
         screenModelScope.launch {
             desktopPreferences.value.downloadedOnly().changes().collect { on ->
-                mutableState.update { it.copy(downloadedOnly = on) }
+                chapterInputs.update { it.copy(downloadedOnly = on) }
             }
         }
         screenModelScope.launch {
@@ -379,14 +411,15 @@ class MangaScreenModel(
         }
     }
 
-    private fun updateDownloaded() {
-        val manga = state.value.manga ?: return
-        if (chapterActions.isLocal(manga)) return
-        val chapters = state.value.chapters
+    private fun updateDownloaded(
+        manga: Manga? = chapterInputs.value.manga,
+        chapters: List<Chapter> = chapterInputs.value.chapters,
+    ) {
+        if (manga == null || chapterActions.isLocal(manga)) return
         val check = downloadedCheck.incrementAndGet()
         screenModelScope.launch(Dispatchers.IO) {
             val ids = chapterActions.downloadedIds(manga, chapters)
-            mutableState.update { if (check == downloadedCheck.get()) it.copy(downloaded = ids) else it }
+            chapterInputs.update { if (check == downloadedCheck.get()) it.copy(downloaded = ids) else it }
         }
     }
 
@@ -431,6 +464,10 @@ class MangaScreenModel(
      */
     fun refresh(fetchDetails: Boolean = true, manualFetch: Boolean = true) {
         val manga = state.value.manga ?: return
+        refresh(manga, fetchDetails, manualFetch)
+    }
+
+    private fun refresh(manga: Manga, fetchDetails: Boolean, manualFetch: Boolean) {
         if (state.value.refreshing) return
         onRefreshStart?.invoke(Thread.currentThread())
         mutableState.update { it.copy(refreshing = true, error = null) }

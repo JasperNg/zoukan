@@ -93,6 +93,7 @@ import zoukan.desktop.compat.localized
 import zoukan.desktop.compat.localizedPlural
 import zoukan.desktop.domain.ChaptersByEntry
 import zoukan.desktop.domain.RefreshManga
+import zoukan.desktop.download.Download
 import zoukan.desktop.download.DownloadManager
 import zoukan.desktop.download.DownloadPaths
 import zoukan.desktop.library.AddToLibrary
@@ -243,6 +244,45 @@ class MangaScreenModelAndActionsTest {
             ).also { models += it }
             Await.until("manga loaded", 5_000) { model.state.value.manga != null }
             return model
+        }
+
+        @Test
+        fun `selection, dialog, and download queue updates reuse sortedChapters by reference while filter updates recompute`() {
+            val excludedFlow = MutableStateFlow(emptySet<String>())
+            val queueFlow = MutableStateFlow<List<Download>>(emptyList())
+            val downloads = mockk<DownloadManager>(relaxed = true) {
+                every { changes } returns MutableStateFlow(0)
+                every { queue } returns queueFlow
+            }
+            val chapterSettings = mockk<ChapterSettings>(relaxed = true) {
+                every { excludedScanlators(any()) } returns excludedFlow
+            }
+            val model = newModel(downloads = downloads, chapterSettings = chapterSettings)
+            val initial = model.state.value.sortedChapters
+            initial.size shouldBe 12
+
+            model.toggleSelection(chapters[0])
+            (model.state.value.sortedChapters === initial) shouldBe true
+
+            model.selectRange(chapters[3])
+            (model.state.value.sortedChapters === initial) shouldBe true
+
+            model.invertSelection()
+            (model.state.value.sortedChapters === initial) shouldBe true
+
+            model.setTrackingVisible(true)
+            (model.state.value.sortedChapters === initial) shouldBe true
+
+            val queued = Download(manga = manga, chapter = chapters[1])
+            queueFlow.value = listOf(queued)
+            Await.until("download queue updated", 5_000) { model.state.value.queued.containsKey(chapters[1].id) }
+            (model.state.value.sortedChapters === initial) shouldBe true
+
+            excludedFlow.value = setOf("Alpha Scans")
+            Await.until("excluded scanlator recomputed sortedChapters", 5_000) {
+                model.state.value.sortedChapters.size == 6
+            }
+            (model.state.value.sortedChapters === initial) shouldBe false
         }
 
         @Test
