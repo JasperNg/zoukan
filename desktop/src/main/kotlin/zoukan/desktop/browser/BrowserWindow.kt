@@ -89,6 +89,7 @@ class BrowserWindow(
     }
 
     private val closed = CountDownLatch(1)
+    private val finalCookiesSynced = CountDownLatch(1)
     private var frame: JFrame? = null
     private var client: CefClient? = null
     private var browser: CefBrowser? = null
@@ -105,12 +106,19 @@ class BrowserWindow(
     private val cookieScope: BrowserCookieScope? = if (purpose == Purpose.SIGN_IN) null else BrowserCookieScope(startUrl)
 
     /** Copies the cookies of the page at [url] to the app, when it is on a site the window trusts. */
-    private fun copyCookiesFrom(url: String) {
+    internal fun copyCookiesFrom(url: String, onDone: () -> Unit = {}) {
         if (cookieScope != null && !cookieScope.copiesFromChromium(url)) {
             logcat { "The browser keeps the cookies of a page the user did not choose to open" }
+            onDone()
             return
         }
-        CefCookieSync.copyFromCef(url) { recordClearanceUserAgent(url, null) }
+        CefCookieSync.copyFromCef(url) {
+            try {
+                recordClearanceUserAgent(url, null)
+            } finally {
+                onDone()
+            }
+        }
     }
 
     /**
@@ -398,6 +406,7 @@ class BrowserWindow(
             }.onFailure { logcat(LogPriority.WARN, it) { "Cleaning up a browser window that failed to open failed" } }
         }
         // Also when cleanUp could not run
+        finalCookiesSynced.countDown()
         closed.countDown()
         registry.unregister(registration)
     }
@@ -424,9 +433,13 @@ class BrowserWindow(
         // Long.MAX_VALUE means no timeout; adding it to the clock would overflow to the past
         val deadline = if (timeoutMs > Long.MAX_VALUE - now) Long.MAX_VALUE else now + timeoutMs
         while (System.currentTimeMillis() < deadline) {
-            if (closed.await(500, TimeUnit.MILLISECONDS)) return isDone()
+            if (closed.await(500, TimeUnit.MILLISECONDS)) {
+                finalCookiesSynced.await(FINAL_COOKIE_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                return isDone()
+            }
             // Chromium shut down on its own (Cmd+Q, quit from the Dock, SIGTERM): the window is gone
             if (CefApp.getState() >= CefApp.CefAppState.SHUTTING_DOWN) {
+                finalCookiesSynced.countDown()
                 closed.countDown()
                 return isDone()
             }
@@ -436,6 +449,7 @@ class BrowserWindow(
             }
         }
         close()
+        finalCookiesSynced.await(FINAL_COOKIE_SYNC_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         return isDone()
     }
 
@@ -448,9 +462,19 @@ class BrowserWindow(
         if (!SwingUtilities.isEventDispatchThread()) closed.await(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS)
     }
 
-    private fun cleanUp() {
+    private fun cleanUp() = cleanUpWith()
+
+    internal fun cleanUpWith(
+        currentUrl: String? = runCatching { browser?.url }.getOrNull(),
+        copyCookies: (String, () -> Unit) -> Unit = ::copyCookiesFrom,
+    ) {
         if (closed.count == 0L) return
-        browser?.url?.let { url -> runCatching { copyCookiesFrom(url) } }
+        if (currentUrl != null) {
+            runCatching { copyCookies(currentUrl) { finalCookiesSynced.countDown() } }
+                .onFailure { finalCookiesSynced.countDown() }
+        } else {
+            finalCookiesSynced.countDown()
+        }
         browser?.run {
             setCloseAllowed()
             close(true)
@@ -503,6 +527,7 @@ class BrowserWindow(
         private const val USER_AGENT_TIMEOUT_MS = 3000L
         private const val CHALLENGE_TIMEOUT_MS = 3 * 60 * 1000L
         private const val CLOSE_WAIT_SECONDS = 10L
+        private const val FINAL_COOKIE_SYNC_TIMEOUT_MS = 2_500L
 
         /** Every built-in browser window opened and not cleaned up yet. */
         private val registry = BrowserWindowRegistry()

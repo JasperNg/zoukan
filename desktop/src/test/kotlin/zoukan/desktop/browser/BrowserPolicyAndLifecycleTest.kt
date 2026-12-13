@@ -20,6 +20,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Lifecycle, pop-up policy, lock visibility, and quit disposal for built-in browser windows
@@ -80,6 +81,99 @@ class BrowserWindowLifecycleTest {
         BrowserWindow.registeredCount() shouldBe before
         // Its await returns at once instead of waiting for a window that never came
         window.await(timeoutMs = 5_000) shouldBe false
+    }
+
+    @Test
+    fun `await waits for the final cookie copy after cleanUp without blocking cleanUp`() {
+        val before = BrowserWindow.registeredCount()
+        val window = BrowserWindow("https://example.org/")
+        val copyStarted = CountDownLatch(1)
+        val releaseCopy = CountDownLatch(1)
+        val cookiesWritten = AtomicBoolean(false)
+        val awaitResult = AtomicReference<Boolean?>(null)
+        val awaitThread = Thread {
+            awaitResult.set(window.await(timeoutMs = 5_000) { cookiesWritten.get() })
+        }
+        try {
+            awaitThread.start()
+            Await.until("await() to enter its wait loop", state = { awaitThread.state }) {
+                awaitThread.state == Thread.State.TIMED_WAITING
+            }
+
+            // cleanUpWith must return immediately (never block the EDT) while copyCookies runs async
+            val copierThread = AtomicReference<Thread?>(null)
+            window.cleanUpWith(currentUrl = "https://example.org/cleared") { _, onDone ->
+                copyStarted.countDown()
+                copierThread.set(
+                    Thread {
+                        releaseCopy.await(5, TimeUnit.SECONDS)
+                        cookiesWritten.set(true)
+                        onDone()
+                    }.apply { start() },
+                )
+            }
+            copyStarted.await(5, TimeUnit.SECONDS) shouldBe true
+            BrowserWindow.registeredCount() shouldBe before
+            // await() must still be blocked until onDone() fires
+            awaitResult.get() shouldBe null
+
+            releaseCopy.countDown()
+            copierThread.get()?.join(5_000)
+            awaitThread.join(5_000)
+            awaitResult.get() shouldBe true
+        } finally {
+            releaseCopy.countDown()
+            window.cleanUpWith(currentUrl = null)
+            awaitThread.join(5_000)
+        }
+    }
+
+    @Test
+    fun `cleanUp unblocks final cookie sync immediately when there is no URL or copy throws`() {
+        val noUrl = BrowserWindow("https://example.org/")
+        try {
+            noUrl.cleanUpWith(currentUrl = null)
+            val started = System.nanoTime()
+            noUrl.await(timeoutMs = 5_000) shouldBe false
+            (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 2_000L) shouldBe true
+        } finally {
+            noUrl.cleanUpWith(currentUrl = null)
+        }
+
+        val failing = BrowserWindow("https://example.org/")
+        try {
+            failing.cleanUpWith(currentUrl = "https://example.org/") { _, _ -> error("boom") }
+            val started = System.nanoTime()
+            failing.await(timeoutMs = 5_000) shouldBe false
+            (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 2_000L) shouldBe true
+        } finally {
+            failing.cleanUpWith(currentUrl = null)
+        }
+    }
+
+    @Test
+    fun `copyCookiesFrom calls onDone immediately for an untrusted URL`() {
+        val window = BrowserWindow("https://example.org/")
+        try {
+            var done = false
+            window.copyCookiesFrom("https://untrusted.example/ad") { done = true }
+            done shouldBe true
+        } finally {
+            window.cleanUpWith(currentUrl = null)
+        }
+    }
+
+    @Test
+    fun `await stops waiting when a stalled final cookie copy exceeds its timeout`() {
+        val window = BrowserWindow("https://example.org/")
+        try {
+            window.cleanUpWith(currentUrl = "https://example.org/") { _, _ -> }
+            val started = System.nanoTime()
+            window.await(timeoutMs = 10_000) shouldBe false
+            (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < 5_000L) shouldBe true
+        } finally {
+            window.cleanUpWith(currentUrl = null)
+        }
     }
 
     @Test
