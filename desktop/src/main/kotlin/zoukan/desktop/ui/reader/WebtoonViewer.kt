@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import zoukan.desktop.app.ReadingModes
 import zoukan.desktop.app.WebtoonScaleTypes
 import zoukan.desktop.compat.localized
@@ -148,7 +149,7 @@ fun WebtoonViewer(
             if (hScroll.maxValue == oldMax && expectedMaxHScroll != oldMax) {
                 withFrameNanos { }
                 if (hScroll.maxValue == oldMax && abs(expectedMaxHScroll - oldMax) > 1) {
-                    snapshotFlow { hScroll.maxValue }.first { it != oldMax }
+                    withTimeoutOrNull(200) { snapshotFlow { hScroll.maxValue }.first { it != oldMax } }
                 }
             }
             horizontalZoom.pendingRatio = null

@@ -453,6 +453,13 @@ class WebtoonViewerTest {
                 waitForIdle()
                 waitUntil(timeoutMillis = 5_000) { model.overlay.value is ReaderOverlay.Menu }
                 model.overlay.value.shouldBeInstanceOf<ReaderOverlay.Menu>()
+
+                // Simultaneous zoom and viewport resize must settle cleanly without hanging
+                runOnUiThread {
+                    actions.zoomIn()
+                    viewportWidthDp = 400.dp
+                }
+                waitForIdle()
             }
         }
     }

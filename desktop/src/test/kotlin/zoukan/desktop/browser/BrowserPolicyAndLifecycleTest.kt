@@ -729,9 +729,18 @@ class BrowserChallengeAndClearanceTest {
 class BrowserToolbarAndShortcutsTest {
 
     @Test
-    fun `bare hostnames get https before navigation and empty inputs are ignored`() {
+    fun `bare hostnames get https, loopback hosts get http, explicit schemes stay intact, and empty inputs are ignored`() {
         BrowserWindow.normalizeAddress("example.org") shouldBe "https://example.org"
-        BrowserWindow.normalizeAddress("  localhost:8080/manga?p=1  ") shouldBe "https://localhost:8080/manga?p=1"
+        BrowserWindow.normalizeAddress("example.org:8443/path") shouldBe "https://example.org:8443/path"
+        BrowserWindow.normalizeAddress("localhost.example.org") shouldBe "https://localhost.example.org"
+        BrowserWindow.normalizeAddress("localhost") shouldBe "http://localhost"
+        BrowserWindow.normalizeAddress("  localhost:8080/manga?p=1  ") shouldBe "http://localhost:8080/manga?p=1"
+        BrowserWindow.normalizeAddress("127.0.0.1") shouldBe "http://127.0.0.1"
+        BrowserWindow.normalizeAddress("127.0.0.1:8080/api") shouldBe "http://127.0.0.1:8080/api"
+        BrowserWindow.normalizeAddress("[::1]") shouldBe "http://[::1]"
+        BrowserWindow.normalizeAddress("[::1]:8080/manga") shouldBe "http://[::1]:8080/manga"
+        BrowserWindow.normalizeAddress("about:blank") shouldBe "about:blank"
+        BrowserWindow.normalizeAddress("data:text/html,hi") shouldBe "data:text/html,hi"
         BrowserWindow.normalizeAddress("http://example.org") shouldBe "http://example.org"
         BrowserWindow.normalizeAddress("https://example.org/a") shouldBe "https://example.org/a"
         BrowserWindow.normalizeAddress("file:///etc/hosts") shouldBe "file:///etc/hosts"
@@ -864,6 +873,40 @@ class BrowserToolbarAndShortcutsTest {
             reloaded shouldBe 2
             backed shouldBe 1
             forwarded shouldBe 1
+            closed shouldBe 2
+        }
+    }
+
+    @Test
+    fun `Escape does not close BrowserWindow while address bar has focus`() {
+        var closed = 0
+        var addressFocused = true
+        SwingUtilities.invokeAndWait {
+            val root = JRootPane()
+            BrowserWindow.installShortcuts(
+                rootPane = root,
+                menuMask = InputEvent.CTRL_DOWN_MASK,
+                onFocusAddress = {},
+                onReload = {},
+                onBack = {},
+                onForward = {},
+                onClose = { closed++ },
+                canEscapeClose = { !addressFocused },
+            )
+            val escapeKey = KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0)
+            val escapeAction = root.actionMap.get(root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).get(escapeKey))
+
+            escapeAction.actionPerformed(ActionEvent(root, ActionEvent.ACTION_PERFORMED, null))
+            closed shouldBe 0
+
+            // Ctrl+W still closes even while address bar has focus
+            val closeKey = KeyStroke.getKeyStroke(KeyEvent.VK_W, InputEvent.CTRL_DOWN_MASK)
+            val closeAction = root.actionMap.get(root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).get(closeKey))
+            closeAction.actionPerformed(ActionEvent(root, ActionEvent.ACTION_PERFORMED, null))
+            closed shouldBe 1
+
+            addressFocused = false
+            escapeAction.actionPerformed(ActionEvent(root, ActionEvent.ACTION_PERFORMED, null))
             closed shouldBe 2
         }
     }

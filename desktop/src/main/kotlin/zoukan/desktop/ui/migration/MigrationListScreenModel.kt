@@ -130,6 +130,8 @@ class MigrationListScreenModel(
     private val searchJobs = ConcurrentHashMap<Long, Deferred<Pair<Manga, ChapterInfo>?>>()
     private val pickJobs = ConcurrentHashMap<Long, Job>()
     private val attempts = AtomicLong()
+
+    @Volatile
     private var migrateJob: Job? = null
 
     private val hideUnmatched = preferences.migrationHideUnmatched().get()

@@ -278,6 +278,7 @@ class BrowserWindow(
                     onBack = { if (controls.back.isEnabled) browser.goBack() },
                     onForward = { if (controls.forward.isEnabled) browser.goForward() },
                     onClose = { close() },
+                    canEscapeClose = { !controls.address.isFocusOwner },
                 )
                 // Settings > Security and privacy > Secure screen, as the main window
                 zoukan.desktop.security.SecureScreen.attach(this)
@@ -611,11 +612,34 @@ class BrowserWindow(
         internal fun normalizeAddress(input: String): String? {
             val trimmed = input.trim()
             if (trimmed.isEmpty()) return null
-            return if (!trimmed.contains("://") && trimmed.none(Char::isWhitespace)) {
-                "https://$trimmed"
+            if (trimmed.contains("://") || trimmed.any(Char::isWhitespace)) return trimmed
+            val authorityEnd = trimmed.indexOfAny(charArrayOf('/', '?', '#')).let { if (it < 0) trimmed.length else it }
+            val authority = trimmed.substring(0, authorityEnd)
+            val host = if (authority.startsWith('[')) {
+                val close = authority.indexOf(']')
+                if (close < 0) return "https://$trimmed"
+                val afterBracket = authority.substring(close + 1)
+                if (afterBracket.isNotEmpty() && !(afterBracket.startsWith(':') && afterBracket.substring(1).let { it.isNotEmpty() && it.all(Char::isDigit) })) {
+                    return "https://$trimmed"
+                }
+                authority.substring(0, close + 1)
             } else {
-                trimmed
+                val colon = authority.indexOf(':')
+                if (colon > 0) {
+                    val prefix = authority.substring(0, colon)
+                    val afterColon = authority.substring(colon + 1)
+                    val isScheme = prefix[0].isLetter() && prefix.all { it.isLetterOrDigit() || it == '+' || it == '-' || it == '.' }
+                    val isPort = afterColon.isNotEmpty() && afterColon.all(Char::isDigit)
+                    if (isScheme && !isPort) return trimmed
+                }
+                if (colon >= 0) authority.substring(0, colon) else authority
             }
+            val scheme = if (host.equals("localhost", ignoreCase = true) || host == "127.0.0.1" || host == "[::1]") {
+                "http"
+            } else {
+                "https"
+            }
+            return "$scheme://$trimmed"
         }
 
         internal fun defaultMenuShortcutMask(): Int =
@@ -633,6 +657,7 @@ class BrowserWindow(
             onBack: () -> Unit,
             onForward: () -> Unit,
             onClose: () -> Unit,
+            canEscapeClose: () -> Boolean = { true },
         ) {
             fun bind(keyStroke: KeyStroke, name: String, action: () -> Unit) {
                 rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(keyStroke, name)
@@ -649,7 +674,9 @@ class BrowserWindow(
             bind(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, InputEvent.ALT_DOWN_MASK), "back", onBack)
             bind(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, InputEvent.ALT_DOWN_MASK), "forward", onForward)
             bind(KeyStroke.getKeyStroke(KeyEvent.VK_W, menuMask), "close", onClose)
-            bind(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "close", onClose)
+            bind(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "escapeClose") {
+                if (canEscapeClose()) onClose()
+            }
         }
     }
 }
