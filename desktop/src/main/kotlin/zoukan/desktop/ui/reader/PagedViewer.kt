@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import zoukan.desktop.app.ReadingModes
 import zoukan.desktop.ui.common.LocalReducedMotion
@@ -82,6 +83,7 @@ fun PagedViewer(
     val showPrevious = ChapterTransitions.shown(cfg.alwaysShowChapterTransition, content.chapter, content.previousChapter, next = false, hasPages = pages.isNotEmpty())
     val showNext = ChapterTransitions.shown(cfg.alwaysShowChapterTransition, content.chapter, content.nextChapter, next = true, hasPages = pages.isNotEmpty())
     val latestShown by rememberUpdatedState(showPrevious to showNext)
+    val latestSpreads by rememberUpdatedState(spreads)
     val pagerState = rememberPagerState(initialPage = spreadOf(content.startPage) + 1) { spreads.size + 2 }
     // ZOUKAN <--
     val scope = rememberCoroutineScope()
@@ -140,43 +142,43 @@ fun PagedViewer(
     // The spreads the pager was last laid out with, to read its position through them
     val laidOut = remember { arrayOfNulls<List<Spread>>(1) }
     val laidOutDouble = remember { booleanArrayOf(double) }
-    // ZOUKAN <--
-    LaunchedEffect(pagerState, spreads) {
-        // When the layout changes (a setting, the window turning wide, or a page decoding as a
-        // wide one), first move to the spread that holds the page the pager shows or is turning
-        // to, so the old pager index is never read through the new spreads. The model's current
-        // page lags behind a turn until it settles, so a page that decodes mid-turn would
-        // otherwise send the pager back.
-        // ZOUKAN -->
+    LaunchedEffect(spreads) {
         val old = laidOut[0]
-        laidOut[0] = spreads
-        // Switching between single and double pages keeps the reading position, the last page
-        // of the spread, as reopening the chapter would. A spread that changes because a page
-        // decoded as wide keeps its first page, so no page is skipped.
+        if (old == null) {
+            laidOut[0] = spreads
+            laidOutDouble[0] = double
+            return@LaunchedEffect
+        }
+        // Wait for any in-flight turn animation to finish before adjusting the pager index, so
+        // a page decoding as wide mid-turn does not snap the animation.
+        if (pagerState.isScrollInProgress) {
+            snapshotFlow { pagerState.isScrollInProgress }.first { !it }
+        }
+        val currentOld = laidOut[0]!!
         val layoutSwitched = laidOutDouble[0] != double
+        laidOut[0] = spreads
         laidOutDouble[0] = double
-        val target = PagedPager.relayoutTarget(old, spreads, pagerState.targetPage, layoutSwitched) { model.state.value.currentPage }
-        if (pagerState.currentPage != target || pagerState.targetPage != target) pagerState.scrollToPage(target)
-        // ZOUKAN <--
+        val target = PagedPager.relayoutTarget(currentOld, spreads, pagerState.targetPage, layoutSwitched) { model.state.value.currentPage }
+        if (target != pagerState.currentPage) pagerState.scrollToPage(target)
+    }
+    LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }.distinctUntilChanged().collect { index ->
             // Leaving a page resets its zoom, as on Android
             zoomController.retainOnly(index)
-            // ZOUKAN -->
             val (previousShown, nextShown) = latestShown
-            val settled = PagedPager.settled(index, spreads, previousShown, nextShown)
+            val settled = PagedPager.settled(index, latestSpreads, previousShown, nextShown)
             settled.spread?.let { model.onPageChanged(it.last, first = it.first) }
             // A drag onto a skipped transition opens that chapter
             if (settled.openPrevious) model.previousChapter(atEnd = true)
             if (settled.openNext) model.nextChapter()
-            // ZOUKAN <--
         }
     }
+    // ZOUKAN <--
 
     // ZOUKAN -->
     // A right-click or long-press opens the shown page's actions; a double page offers both pages
     var secondaryAt by remember { mutableStateOf(0L) }
     // The tap detector lives across compositions, so it reads the spreads and order of the latest one
-    val latestSpreads by rememberUpdatedState(spreads)
     val latestLeftFirst by rememberUpdatedState(PagedPager.leftFirst(rtl, cfg.invertDoublePages))
     val latestNav by rememberUpdatedState(Triple(cfg.navigationMode, cfg.navInverted, cfg.smallerTapZone))
     val latestDoubleTap by rememberUpdatedState(cfg.doubleTapZoomEnabled && !cfg.disableZoomIn)

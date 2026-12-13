@@ -4,7 +4,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -587,6 +589,143 @@ class PagedViewerTest {
                 // Verify the counter does increment when ViewerContent actually changes
                 model.toggleShiftDoublePages()
                 waitUntil(timeoutMillis = 5_000) { viewerCompositions.get() > beforeTurn }
+            }
+
+        @Test
+        fun `wide-page decode mid-turn does not snap turn animation or restart settledPage collection`() =
+            runDesktopComposeUiTest(width = 800, height = 600, effectContext = e2eEffectContext()) {
+                val store = TestPreferenceStore()
+                val prefs = DesktopPreferences(store).apply {
+                    pageLayout().set(1) // Double pages
+                    pageTransitionsPager().set(true)
+                    showNavigationOverlayNewUser().set(false)
+                    defaultReadingMode().set(ReadingModes.LEFT_TO_RIGHT)
+                }
+                val manga = Manga.create().copy(id = 1, source = 4242, initialized = true)
+                val chapter = Chapter.create().copy(id = 10, mangaId = 1, name = "Chapter 1", url = "/c/1")
+                val pages = List(4) { Page(it, imageUrl = "https://example.invalid/${it + 1}.png") }
+                val bytes = List(4) { pngBytes(0x112233 * (it + 1)) }
+                val progressWrites = AtomicInteger(0)
+                val updateChapter = mockk<tachiyomi.domain.chapter.interactor.UpdateChapter>(relaxed = true) {
+                    coEvery { await(any()) } answers {
+                        progressWrites.incrementAndGet()
+                        true
+                    }
+                }
+                val source = mockk<HttpSource>(relaxed = true) {
+                    coEvery { getPageList(any()) } returns pages
+                    coEvery { getImage(any()) } answers {
+                        val page = firstArg<Page>()
+                        Response.Builder()
+                            .request(Request.Builder().url(page.imageUrl!!).build())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(bytes[page.index].toResponseBody("image/png".toMediaType()))
+                            .build()
+                    }
+                }
+                val model = ReaderScreenModel(
+                    mangaId = manga.id,
+                    initialChapterId = chapter.id,
+                    getManga = mockk { coEvery { await(manga.id) } returns manga },
+                    getChapters = mockk { coEvery { await(manga.id) } returns listOf(chapter) },
+                    sourceManager = mockk { every { get(any<Long>()) } returns source },
+                    updateChapter = updateChapter,
+                    upsertHistory = mockk(relaxed = true),
+                    mangaRepository = mockk(relaxed = true),
+                    downloadManager = mockk<DownloadManager>(relaxed = true) {
+                        every { findChapter(any(), any()) } returns null
+                        every { isDownloaded(any(), any()) } returns false
+                    },
+                    cbzPassword = mockk(relaxed = true),
+                    downloadPreferences = DownloadPreferences(store),
+                    libraryPreferences = LibraryPreferences(store),
+                    preferences = prefs,
+                    incognitoPolicy = lazyOf(mockk { every { isOn(any()) } returns false }),
+                    syncManager = lazyOf(mockk(relaxed = true)),
+                    trackChapters = lazyOf(mockk(relaxed = true)),
+                    appScope = app,
+                ).also { models += it }
+
+                runBlocking { withTimeout(5_000) { model.state.first { it.pages.size == 4 && !it.loading } } }
+
+                val actions = ReaderActions()
+                var widePages by mutableStateOf(emptySet<Int>())
+                setContent {
+                    val state by model.state.collectAsState()
+                    val content = remember(
+                        state.pages,
+                        state.chapter,
+                        state.previousChapter,
+                        state.nextChapter,
+                        state.readingMode,
+                        state.startPage,
+                        widePages,
+                        state.shiftDoublePages,
+                        state.generation,
+                    ) {
+                        ViewerContent(
+                            pages = state.pages,
+                            chapter = state.chapter,
+                            previousChapter = state.previousChapter,
+                            nextChapter = state.nextChapter,
+                            readingMode = state.readingMode,
+                            startPage = state.startPage,
+                            widePages = widePages,
+                            shiftDoublePages = state.shiftDoublePages,
+                            generation = state.generation,
+                        )
+                    }
+                    PagedViewer(
+                        model = model,
+                        content = content,
+                        actions = actions,
+                        fitMode = FitModes.FIT_SCREEN,
+                        background = Color.Black,
+                        foreground = Color.White,
+                    )
+                }
+
+                waitUntil(timeoutMillis = 5_000) {
+                    onAllNodesWithTag("page-image").fetchSemanticsNodes().isNotEmpty() &&
+                        model.state.value.pages[0].state.value is ReaderPage.State.Ready
+                }
+                waitForIdle()
+                val writesAfterOpen = progressWrites.get()
+                writesAfterOpen shouldBeGreaterThan 0
+
+                // Updating spreads while idle must not restart the settledPage collector
+                widePages = setOf(3)
+                waitForIdle()
+                progressWrites.get() shouldBe writesAfterOpen
+
+                // Trigger an animated turn from [0] to [1, 2], then change spreads mid-turn:
+                // the animation must not snap immediately.
+                mainClock.autoAdvance = false
+                runOnUiThread { actions.next() }
+                mainClock.advanceTimeByFrame()
+                model.state.value.currentPage shouldBe 0
+
+                widePages = setOf(2, 3)
+                mainClock.advanceTimeByFrame()
+                model.state.value.currentPage shouldBe 0
+
+                mainClock.autoAdvance = true
+                waitUntil(timeoutMillis = 5_000) { model.state.value.currentPage == 1 }
+                waitForIdle()
+                model.state.value.currentPage shouldBe 1
+
+                // Relayout while idle on page 3 keeps page 3 when an earlier spread splits
+                widePages = setOf(3)
+                waitForIdle()
+                runOnUiThread { actions.goTo(3) }
+                waitUntil(timeoutMillis = 5_000) { model.state.value.currentPage == 3 }
+                waitForIdle()
+                widePages = setOf(2, 3)
+                waitForIdle()
+                model.state.value.currentPage shouldBe 3
+                model.state.value.pageNumber shouldBe "4 / 4"
             }
     }
 
