@@ -2,7 +2,6 @@ package zoukan.desktop.ui.settings
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +16,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.materialkolor.PaletteStyle
@@ -456,10 +456,9 @@ internal class HighlightScope(
     override fun item(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) {
         val id = SettingsSearch.itemId(key, ids.size)
         ids += id
-        if (id != highlight) {
-            delegate.item(key, contentType, content)
-        } else {
-            delegate.item(key, contentType) { Highlighted { content() } }
+        val highlight = highlight
+        delegate.item(key, contentType) {
+            Highlighted(highlighted = (highlight != null && id == highlight)) { content() }
         }
     }
 
@@ -470,11 +469,11 @@ internal class HighlightScope(
         itemContent: @Composable LazyItemScope.(index: Int) -> Unit,
     ) {
         val first = ids.size
-        repeat(count) { ids += SettingsSearch.itemId(key?.invoke(it), first + it) }
-        val ids = ids
+        val itemIds = List(count) { SettingsSearch.itemId(key?.invoke(it), first + it) }
+        ids.addAll(itemIds)
         val highlight = highlight
         delegate.items(count, key, contentType) { i ->
-            if (ids.getOrNull(first + i) == highlight) Highlighted { itemContent(i) } else itemContent(i)
+            Highlighted(highlighted = (highlight != null && itemIds[i] == highlight)) { itemContent(i) }
         }
     }
 }
@@ -487,10 +486,14 @@ internal data class SettingsGroupHeader(val title: String)
 
 /** Fades a highlight behind [content] in and out, twice; a static tint for as long when motion is reduced. */
 @Composable
-private fun Highlighted(content: @Composable () -> Unit) {
+private fun Highlighted(highlighted: Boolean, content: @Composable () -> Unit) {
     val alpha = remember { Animatable(0f) }
     val reduced by reducedMotion()
-    LaunchedEffect(reduced) {
+    LaunchedEffect(highlighted, reduced) {
+        if (!highlighted) {
+            alpha.snapTo(0f)
+            return@LaunchedEffect
+        }
         if (reduced) {
             alpha.snapTo(0.35f)
             delay(1600)
@@ -503,7 +506,14 @@ private fun Highlighted(content: @Composable () -> Unit) {
         }
     }
     val color = MaterialTheme.colorScheme.primary
-    Box(Modifier.fillMaxWidth().background(color.copy(alpha = alpha.value))) { content() }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val a = alpha.value
+                if (a > 0f) drawRect(color.copy(alpha = a))
+            },
+    ) { content() }
 }
 
 /** One jump-to-page search result row: title over its page › group breadcrumb. */

@@ -12,6 +12,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
@@ -65,6 +69,7 @@ import tachiyomi.i18n.theme_nord
 import zoukan.desktop.app.DesktopPreferences
 import zoukan.desktop.compat.localized
 import zoukan.desktop.testkit.TestPreferenceStore
+import zoukan.desktop.ui.common.LazyColumn
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.data_folder
 import zoukan.i18n.desktop.lock_on_these_days
@@ -815,5 +820,47 @@ class SettingsSearchTest {
     fun `items without a key are found by their place, the same in search and on the page`() {
         SettingsSearch.itemId("data-export", 3) shouldBe "data-export"
         SettingsSearch.itemId(null, 3) shouldBe "#3"
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun `clearing highlight preserves open dialogs and local item state across item and items`() = runDesktopComposeUiTest {
+        var highlight by mutableStateOf<Any?>("single-choice")
+        setContent {
+            val ids = remember { mutableListOf<Any>() }
+            LazyColumn {
+                ids.clear()
+                val scope = HighlightScope(this, highlight, ids)
+                scope.item(key = "single-choice") {
+                    ChoiceSetting("Single Choice", 0, listOf(0 to "Alpha", 1 to "Beta")) {}
+                }
+                scope.items(1, key = { "indexed-choice" }) {
+                    ChoiceSetting("Indexed Choice", 0, listOf(0 to "Gamma", 1 to "Delta")) {}
+                }
+            }
+        }
+
+        // Open dialog on the highlighted single item, then clear highlight
+        onNodeWithText("Single Choice").performClick()
+        waitForIdle()
+        onNodeWithText("Beta").assertExists()
+
+        highlight = null
+        waitForIdle()
+        // Dialog must remain open after highlight clears
+        onNodeWithText("Beta").assertExists()
+        onNodeWithText(localized(MR.strings.action_cancel)).performClick()
+        waitForIdle()
+
+        // Same stability for items() when highlight transitions onto and off an indexed item
+        highlight = "indexed-choice"
+        waitForIdle()
+        onNodeWithText("Indexed Choice").performClick()
+        waitForIdle()
+        onNodeWithText("Delta").assertExists()
+
+        highlight = null
+        waitForIdle()
+        onNodeWithText("Delta").assertExists()
     }
 }
