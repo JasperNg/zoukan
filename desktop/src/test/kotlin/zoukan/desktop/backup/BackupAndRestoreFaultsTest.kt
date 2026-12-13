@@ -15,6 +15,7 @@ import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import eu.kanade.tachiyomi.data.backup.restore.restorers.CategoriesRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.MangaRestorer
 import eu.kanade.tachiyomi.data.backup.restore.restorers.SavedSearchRestorer
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
@@ -38,6 +39,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mihon.domain.extension.interactor.GetExtensionStores
+import okio.ForwardingSink
+import okio.sink
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
@@ -92,6 +95,8 @@ import zoukan.i18n.desktop.automatic_backup_failed
 import zoukan.i18n.desktop.restore_failed
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import kotlin.random.Random
 
@@ -363,6 +368,62 @@ class BackupFaultsTest {
         withTimeout(10_000) { jobs.status.first { it == null } }
         DesktopBackups(androidDir, NoStubSources, {}, { null }).read(target).backupCategories.map { it.name } shouldBe listOf("Reading")
         folder.list()!!.toSet() shouldBe existing.keys.map { it.name }.toSet()
+    }
+
+    @Test
+    fun `create rejects a temp file corrupted or truncated after write and keeps the existing file`() = runBlocking<Unit> {
+        val existing = existingBackups()
+        val target = existing.keys.first()
+        val corruptingBackups = DesktopBackups(
+            androidDir,
+            NoStubSources,
+            {},
+            { null },
+            openSink = { file ->
+                object : ForwardingSink(file.sink()) {
+                    private var closed = false
+                    override fun close() {
+                        if (closed) return
+                        closed = true
+                        super.close()
+                        // Flip one byte on disk after closing to simulate silent storage corruption
+                        RandomAccessFile(file, "rw").use { raf ->
+                            raf.seek(raf.length() / 2)
+                            val b = raf.read()
+                            raf.seek(raf.length() / 2)
+                            raf.write(b xor 0x01)
+                        }
+                    }
+                }
+            },
+        )
+
+        shouldThrow<IOException> { corruptingBackups.create(target, replaceExisting = true) }
+
+        existing.unchanged()
+        folder.list()!!.toSet() shouldBe existing.keys.map { it.name }.toSet()
+    }
+
+    @Test
+    fun `verifyWrittenBackup verifies multi-chunk gzipped files and rejects size, magic, or hash mismatches`() {
+        val payload = Random(0).nextBytes(150_000)
+        // Build a valid >64KB gzipped file
+        val file = File(temp, "large.tachibk.tmp")
+        file.outputStream().use { out ->
+            java.util.zip.GZIPOutputStream(out).use { gz -> gz.write(payload) }
+        }
+        val bytes = file.readBytes()
+        (bytes.size > 64 * 1024) shouldBe true
+        val sha = MessageDigest.getInstance("SHA-256").digest(bytes)
+
+        DesktopBackups.verifyWrittenBackup(file, sha, bytes.size.toLong())
+
+        shouldThrow<IOException> { DesktopBackups.verifyWrittenBackup(file, sha, bytes.size.toLong() + 1) }
+        shouldThrow<IOException> { DesktopBackups.verifyWrittenBackup(file, sha.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }, bytes.size.toLong()) }
+
+        val notGzip = File(temp, "plain.tmp").apply { writeBytes(ByteArray(64) { 0x42 }) }
+        val plainSha = MessageDigest.getInstance("SHA-256").digest(notGzip.readBytes())
+        shouldThrow<IOException> { DesktopBackups.verifyWrittenBackup(notGzip, plainSha, 64L) }
     }
 }
 

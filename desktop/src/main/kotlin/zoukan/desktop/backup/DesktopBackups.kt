@@ -16,6 +16,9 @@ import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import eu.kanade.tachiyomi.data.backup.restore.restorers.ExtensionStoreRestorer
 import logcat.LogPriority
 import mihon.domain.extension.interactor.GetExtensionStores
+import okio.Buffer
+import okio.ForwardingSink
+import okio.HashingSink
 import okio.Sink
 import okio.sink
 import okio.source
@@ -29,9 +32,11 @@ import uy.kohesive.injekt.api.get
 import zoukan.desktop.db.DesktopSqliteDriver
 import zoukan.extension.DesktopSourceManager
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Date
@@ -85,9 +90,11 @@ class DesktopBackups(
         val temp = File(file.absoluteFile.parentFile, "${file.name}.tmp")
         try {
             createOwnerOnly(temp)
-            openSink(temp).use { BackupCodec.write(backup, it) }
-            // Make sure it reads back before it replaces anything
-            temp.source().use { BackupCodec.decode(it) }
+            val hashing = HashingSink.sha256(openSink(temp))
+            val counting = CountingSink(hashing)
+            counting.use { BackupCodec.write(backup, it) }
+            // Verify the written file's bytes, size, and gzip header without decoding a second Backup graph on heap
+            verifyWrittenBackup(temp, hashing.hash.toByteArray(), counting.bytesWritten)
             move(temp, file, replaceExisting)
         } finally {
             // A failed write or check leaves nothing behind (automatic backups would pile them up)
@@ -166,7 +173,56 @@ class DesktopBackups(
             .orEmpty()
             .map { it.name.removeSuffix(".xml") }
 
+    private class CountingSink(delegate: Sink) : ForwardingSink(delegate) {
+        var bytesWritten: Long = 0L
+            private set
+
+        override fun write(source: Buffer, byteCount: Long) {
+            super.write(source, byteCount)
+            bytesWritten += byteCount
+        }
+    }
+
     companion object {
+        private const val VERIFY_CHUNK_BYTES = 64 * 1024
+        private const val GZIP_MIN_BYTES = 18L
+        private const val GZIP_ID1 = 0x1F
+        private const val GZIP_ID2 = 0x8B
+
+        internal fun verifyWrittenBackup(temp: File, expectedSha256: ByteArray, expectedBytes: Long) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val chunk = ByteArray(VERIFY_CHUNK_BYTES)
+            var total = 0L
+            var b0 = -1
+            var b1 = -1
+            temp.source().use { source ->
+                val buffer = Buffer()
+                while (true) {
+                    val read = source.read(buffer, chunk.size.toLong())
+                    if (read == -1L) break
+                    while (buffer.size > 0L) {
+                        val n = buffer.read(chunk, 0, chunk.size)
+                        if (n <= 0) break
+                        if (total == 0L) {
+                            if (n >= 1) b0 = chunk[0].toInt() and 0xFF
+                            if (n >= 2) b1 = chunk[1].toInt() and 0xFF
+                        } else if (total == 1L) {
+                            b1 = chunk[0].toInt() and 0xFF
+                        }
+                        digest.update(chunk, 0, n)
+                        total += n
+                    }
+                }
+            }
+            if (total != expectedBytes ||
+                total < GZIP_MIN_BYTES ||
+                b0 != GZIP_ID1 ||
+                b1 != GZIP_ID2 ||
+                !MessageDigest.isEqual(digest.digest(), expectedSha256)
+            ) {
+                throw IOException("Written backup verification failed for ${temp.name} (expected $expectedBytes bytes, read $total bytes)")
+            }
+        }
         /**
          * Creates [temp] empty and readable by its owner only (0600) where the file system has
          * POSIX permissions, so the backup moved into place from it is too: it holds the library,
