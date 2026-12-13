@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -45,17 +46,24 @@ import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.domain.source.service.SourcePreferences.GlobalSearchSourceFilter
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.online.HttpSource
 import exh.source.MERGED_SOURCE_ID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import logcat.LogPriority
 import mihon.domain.manga.model.toDomainManga
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
@@ -64,12 +72,18 @@ import tachiyomi.i18n.action_retry
 import tachiyomi.i18n.has_results
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import xyz.nulldev.androidcompat.util.rethrowIfFatal
 import xyz.nulldev.androidcompat.util.rethrowIfVmFailure
+import zoukan.desktop.app.AppScope
 import zoukan.desktop.app.DesktopPreferences
+import zoukan.desktop.app.Toasts
+import zoukan.desktop.browser.BrowserWindow
+import zoukan.desktop.browser.JcefRuntime
 import zoukan.desktop.compat.localized
 import zoukan.desktop.local.LocalSource
 import zoukan.desktop.ui.common.LazyColumn
 import zoukan.desktop.ui.common.ScreenHeader
+import zoukan.desktop.ui.common.TooltipIconButton
 import zoukan.desktop.ui.common.collectAsState
 import zoukan.desktop.ui.manga.MangaScreen
 import zoukan.desktop.ui.manga.PickDialog
@@ -82,15 +96,21 @@ import zoukan.i18n.desktop.merge_with
 import zoukan.i18n.desktop.migrate_to
 import zoukan.i18n.desktop.no_results
 import zoukan.i18n.desktop.of_sources
+import zoukan.i18n.desktop.open_the_site_sign_in_cloudflare
+import zoukan.i18n.desktop.opening
 import zoukan.i18n.desktop.pick_an_entry_in_one_of
 import zoukan.i18n.desktop.pinned_only
 import zoukan.i18n.desktop.search
+import zoukan.i18n.desktop.sign_in_or_pass_the_sites
 import zoukan.i18n.desktop.source_blocked_open_the_site
 import zoukan.i18n.desktop.source_no_connection
 import zoukan.i18n.desktop.source_timed_out
+import zoukan.i18n.desktop.the_built_in_browser_could_not
+import zoukan.i18n.desktop.this_source_has_no_website
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeoutException
 
 /**
@@ -132,6 +152,17 @@ class GlobalSearchScreenModel(
     private val networkToLocalManga: NetworkToLocalManga = Injekt.get(),
     // ZOUKAN -->
     private val sourcePreferences: SourcePreferences = Injekt.get(),
+    private val appScope: CoroutineScope = AppScope,
+    private val isBrowserStarted: () -> Boolean = { JcefRuntime.startedInThisProcess },
+    private val openSiteWindow: (url: String, message: String) -> Boolean = { url, message ->
+        val window = BrowserWindow(url, message = message)
+        if (!window.open()) {
+            false
+        } else {
+            window.await(Long.MAX_VALUE)
+            true
+        }
+    },
     // ZOUKAN <--
 ) : StateScreenModel<Map<Long, GlobalSearchScreenModel.Result>>(emptyMap()) {
 
@@ -171,6 +202,16 @@ class GlobalSearchScreenModel(
     val sources: List<CatalogueSource> get() = sources(sourceFilter.get())
 
     private val permits = Semaphore(5)
+    private val searchJobs = ConcurrentHashMap<Long, Job>()
+    private val openingWebsites = ConcurrentHashMap.newKeySet<Long>()
+
+    @Volatile
+    private var disposed = false
+
+    override fun onDispose() {
+        disposed = true
+        super.onDispose()
+    }
 
     init {
         search()
@@ -178,6 +219,23 @@ class GlobalSearchScreenModel(
 
     fun setSourceFilter(filter: GlobalSearchSourceFilter) {
         sourceFilter.set(filter)
+        if (filter == GlobalSearchSourceFilter.PinnedOnly && hasPinned) {
+            val pinnedIds = allSources.filter { it.id.toString() in pinned }.mapTo(HashSet()) { it.id }
+            val cancelled = HashSet<Long>()
+            searchJobs.keys.toList().forEach { id ->
+                if (id !in pinnedIds) {
+                    searchJobs.remove(id)?.let { job ->
+                        job.cancel()
+                        cancelled += id
+                    }
+                }
+            }
+            if (cancelled.isNotEmpty()) {
+                mutableState.update { current ->
+                    current.filterNot { (id, result) -> id in cancelled && result == Result.Loading }
+                }
+            }
+        }
         search()
     }
 
@@ -188,6 +246,42 @@ class GlobalSearchScreenModel(
         val source = allSources.firstOrNull { it.id == sourceId } ?: return
         mutableState.update { it + (sourceId to Result.Loading) }
         searchSource(source)
+    }
+
+    /**
+     * Opens [source]'s website in the built-in browser to pass a Cloudflare check or sign in, then
+     * retries that source's search when the window closes.
+     */
+    fun openWebsite(source: HttpSource) {
+        val url = source.baseUrl.takeIf { it.isNotBlank() }
+            ?: return Toasts.show(localized(DMR.strings.this_source_has_no_website))
+        if (!openingWebsites.add(source.id)) return
+        if (!isBrowserStarted()) Toasts.show(localized(DMR.strings.opening))
+        val browserJob = appScope.launch(Dispatchers.IO) {
+            try {
+                val opened = try {
+                    openSiteWindow(url, localized(DMR.strings.sign_in_or_pass_the_sites))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    e.rethrowIfFatal()
+                    logcat(LogPriority.ERROR, e) { "Could not open the built-in browser" }
+                    false
+                }
+                if (!opened) {
+                    Toasts.show(localized(DMR.strings.the_built_in_browser_could_not))
+                    return@launch
+                }
+            } finally {
+                openingWebsites.remove(source.id)
+            }
+            if (!disposed && screenModelScope.isActive) {
+                withContext(Dispatchers.Main) {
+                    if (!disposed && screenModelScope.isActive) retry(source.id)
+                }
+            }
+        }
+        browserJob.invokeOnCompletion { openingWebsites.remove(source.id) }
     }
 
     /** Searches the sources the filter adds; results already in stay, as on Android */
@@ -201,29 +295,41 @@ class GlobalSearchScreenModel(
     // ZOUKAN -->
     /** Searches one source and puts its result in its row */
     private fun searchSource(source: CatalogueSource) {
-        screenModelScope.launch {
-            val result = permits.withPermit {
-                try {
-                    val page = withContext(Dispatchers.IO) {
-                        withSourceTimeout { source.getSearchManga(1, query, source.getFilterList()) }
+        searchJobs.remove(source.id)?.cancel()
+        lateinit var job: Job
+        job = screenModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = permits.withPermit {
+                    try {
+                        val page = withContext(Dispatchers.IO) {
+                            withSourceTimeout { source.getSearchManga(1, query, source.getFilterList()) }
+                        }
+                        val manga = withContext(Dispatchers.IO) {
+                            networkToLocalManga(page.mangas.map { it.toDomainManga(source.id) })
+                        }
+                        // A source can list the same title twice on a page; the row is keyed by id
+                        Result.Success(manga.distinctBy { it.id })
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // The row shows the error before a fatal error goes on, not loading for good
+                        val error = Result.Error(sourceErrorMessage(e))
+                        if (searchJobs[source.id] === job) {
+                            mutableState.update { it + (source.id to error) }
+                        }
+                        e.rethrowIfVmFailure()
+                        error
                     }
-                    val manga = withContext(Dispatchers.IO) {
-                        networkToLocalManga(page.mangas.map { it.toDomainManga(source.id) })
-                    }
-                    // A source can list the same title twice on a page; the row is keyed by id
-                    Result.Success(manga.distinctBy { it.id })
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    // The row shows the error before a fatal error goes on, not loading for good
-                    val error = Result.Error(sourceErrorMessage(e))
-                    mutableState.update { it + (source.id to error) }
-                    e.rethrowIfVmFailure()
-                    error
                 }
+                if (searchJobs[source.id] === job) {
+                    mutableState.update { it + (source.id to result) }
+                }
+            } finally {
+                searchJobs.remove(source.id, job)
             }
-            mutableState.update { it + (source.id to result) }
         }
+        searchJobs[source.id] = job
+        job.start()
     }
     // ZOUKAN <--
 }
@@ -262,16 +368,20 @@ data class GlobalSearchScreen(
         val sources = remember(sourceFilter) { model.sources(sourceFilter) }
         // ZOUKAN <--
         // Sources with results first, then the ones still searching, then empty and failed ones
-        val ordered = sources.sortedBy {
-            when (val r = results[it.id]) {
-                is GlobalSearchScreenModel.Result.Success -> if (r.manga.isNotEmpty()) 0 else 2
-                GlobalSearchScreenModel.Result.Loading, null -> 1
-                is GlobalSearchScreenModel.Result.Error -> 3
+        val ordered = remember(sources, results, onlyWithResults) {
+            sources.sortedBy {
+                when (val r = results[it.id]) {
+                    is GlobalSearchScreenModel.Result.Success -> if (r.manga.isNotEmpty()) 0 else 2
+                    GlobalSearchScreenModel.Result.Loading, null -> 1
+                    is GlobalSearchScreenModel.Result.Error -> 3
+                }
             }
+                // ZOUKAN -->
+                .filter { !onlyWithResults || (results[it.id] as? GlobalSearchScreenModel.Result.Success)?.manga?.isNotEmpty() == true }
         }
-            // ZOUKAN -->
-            .filter { !onlyWithResults || (results[it.id] as? GlobalSearchScreenModel.Result.Success)?.manga?.isNotEmpty() == true }
-        val done = sources.count { results[it.id] != null && results[it.id] != GlobalSearchScreenModel.Result.Loading }
+        val done = remember(sources, results) {
+            sources.count { results[it.id] != null && results[it.id] != GlobalSearchScreenModel.Result.Loading }
+        }
         // ZOUKAN <--
         Column(Modifier.fillMaxSize()) {
             // ZOUKAN -->
@@ -286,9 +396,8 @@ data class GlobalSearchScreen(
                     else -> localized(DMR.strings.pick_an_entry_in_one_of, sources.size)
                 },
             ) {
-                if (purpose != SearchPurpose.Browse) {
-                    SearchAgainField(query) { navigator.replace(GlobalSearchScreen(it, purpose)) }
-                } else {
+                SearchAgainField(query) { navigator.replace(GlobalSearchScreen(it, purpose)) }
+                if (purpose == SearchPurpose.Browse) {
                     BulkSelectButton(bulk)
                 }
             }
@@ -319,7 +428,14 @@ data class GlobalSearchScreen(
                 )
             }
             if (purpose == SearchPurpose.Browse) {
-                BulkFavoriteBar(bulk, ordered.flatMap { (results[it.id] as? GlobalSearchScreenModel.Result.Success)?.manga.orEmpty() })
+                val bulkItems = remember(bulk.active, ordered, results) {
+                    if (bulk.active) {
+                        ordered.flatMap { (results[it.id] as? GlobalSearchScreenModel.Result.Success)?.manga.orEmpty() }
+                    } else {
+                        emptyList()
+                    }
+                }
+                BulkFavoriteBar(bulk, bulkItems)
             }
             // ZOUKAN <--
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -388,6 +504,13 @@ data class GlobalSearchScreen(
                                     color = MaterialTheme.colorScheme.error,
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                                if (source is HttpSource) {
+                                    TooltipIconButton(
+                                        Icons.Outlined.Public,
+                                        localized(DMR.strings.open_the_site_sign_in_cloudflare),
+                                        onClick = { model.openWebsite(source) },
+                                    )
+                                }
                                 TextButton(onClick = { model.retry(source.id) }) { Text(localized(MR.strings.action_retry)) }
                             }
                             // ZOUKAN <--
