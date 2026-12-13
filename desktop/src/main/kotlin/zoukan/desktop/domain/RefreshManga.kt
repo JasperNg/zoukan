@@ -2,10 +2,13 @@ package zoukan.desktop.domain
 
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.normalizedGenres
 import eu.kanade.tachiyomi.source.online.all.EHentai
 import eu.kanade.tachiyomi.source.online.all.MergedSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
@@ -62,13 +65,18 @@ class RefreshManga(
                 fetchChapters = fetchChapters,
             )
         }
+        val (remoteManga, remoteChapters) = coroutineScope {
+            val mangaDeferred = if (fetchDetails) async { update.manga() } else null
+            val chaptersDeferred = if (fetchChapters && source !is MergedSource) async { update.chapters() } else null
+            mangaDeferred?.await() to chaptersDeferred?.await()
+        }
         // A new title moved the download folder: the chapter sync renames downloads in the new one
-        val moved = fetchDetails && updateDetails(manga, update.manga)
+        val moved = remoteManga != null && updateDetails(manga, remoteManga)
         val current = if (moved && fetchChapters) mangaRepository.getMangaById(manga.id) else manga
         val newChapters = when {
             !fetchChapters -> emptyList()
             source is MergedSource -> source.fetchChaptersAndSync(current, downloadChapters = downloadNew)
-            else -> syncChapters.await(update.chapters, current, source)
+            else -> syncChapters.await(remoteChapters.orEmpty(), current, source)
         }
         // ZOUKAN <--
         Result(mangaRepository.getMangaById(manga.id), newChapters)
@@ -117,7 +125,7 @@ class RefreshManga(
                     author = remote.author,
                     artist = remote.artist,
                     description = remote.description,
-                    genre = remote.getGenres(),
+                    genre = remote.normalizedGenres(),
                     thumbnailUrl = thumbnailUrl,
                     status = remote.status.toLong(),
                     updateStrategy = remote.update_strategy,

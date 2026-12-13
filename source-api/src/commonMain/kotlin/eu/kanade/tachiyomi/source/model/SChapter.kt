@@ -11,9 +11,27 @@ interface SChapter : Serializable {
 
     var name: String
 
+    /**
+     * Thumbnail image of the chapter.
+     *
+     * `null` if the source has none for it.
+     *
+     * @see Thumbnail
+     * @since tachiyomix 1.7
+     */
+    var thumbnail: Thumbnail?
+
     var chapter_number: Float
 
+    @Deprecated("Provide SChapter.scanlators instead")
     var scanlator: String?
+
+    /**
+     * Scanlators of the chapter.
+     *
+     * @since tachiyomix 1.7
+     */
+    var scanlators: List<String>
 
     var date_upload: Long
 
@@ -35,9 +53,22 @@ interface SChapter : Serializable {
         url = other.url
         date_upload = other.date_upload
         chapter_number = other.chapter_number
-        scanlator = other.scanlator
+        scanlators = other.scanlators
         memo = other.memo
+        thumbnail = other.thumbnail
     }
+
+    /**
+     * Thumbnail image of a chapter.
+     *
+     * @property url Absolute URL of the image.
+     * @property aspectRatio Width divided by height of the image. The app clamps it between `0.5` and `2.0`.
+     * @since tachiyomix 1.7
+     */
+    class Thumbnail(
+        val url: String,
+        val aspectRatio: Double = 1.0,
+    ) : Serializable
 
     companion object {
         fun create(): SChapter {
@@ -45,6 +76,7 @@ interface SChapter : Serializable {
         }
 
         // SY -->
+        @Suppress("DEPRECATION")
         operator fun invoke(
             name: String,
             url: String,

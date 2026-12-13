@@ -21,7 +21,15 @@ interface SManga : Serializable {
 
     var description: String?
 
+    @Deprecated("Provide SManga.genres instead")
     var genre: String?
+
+    /**
+     * Genres of the manga.
+     *
+     * @since tachiyomix 1.7
+     */
+    var genres: List<String>
 
     var update_strategy: UpdateStrategy
 
@@ -40,11 +48,6 @@ interface SManga : Serializable {
      */
     var memo: JsonObject
 
-    fun getGenres(): List<String>? {
-        if (genre.isNullOrBlank()) return null
-        return genre?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct()
-    }
-
     // SY -->
     val originalTitle: String
     val originalAuthor: String?
@@ -55,6 +58,7 @@ interface SManga : Serializable {
     val originalStatus: Int
     // SY <--
 
+    @Suppress("DEPRECATION")
     fun copy() = create().also {
         it.url = url
         // SY -->
@@ -63,7 +67,12 @@ interface SManga : Serializable {
         it.author = originalAuthor
         it.thumbnail_url = originalThumbnailUrl
         it.description = originalDescription
-        it.genre = originalGenre
+        if (originalGenre == genre) {
+            it.genres = genres
+        } else {
+            @Suppress("DEPRECATION")
+            it.genre = originalGenre
+        }
         it.status = originalStatus
         // SY <--
         it.update_strategy = update_strategy
@@ -85,6 +94,7 @@ interface SManga : Serializable {
         }
 
         // SY -->
+        @Suppress("DEPRECATION")
         operator fun invoke(
             url: String,
             title: String,
@@ -113,6 +123,7 @@ interface SManga : Serializable {
 }
 
 // SY -->
+@Suppress("DEPRECATION")
 fun SManga.copy(
     url: String = this.url,
     title: String = this.originalTitle,
@@ -132,7 +143,12 @@ fun SManga.copy(
     it.artist = artist
     it.author = author
     it.description = description
-    it.genre = genre
+    if (genre == this.genre && this.originalGenre == this.genre) {
+        it.genres = this.genres
+    } else {
+        @Suppress("DEPRECATION")
+        it.genre = genre
+    }
     it.status = status
     it.thumbnail_url = thumbnail_url
     it.initialized = initialized
@@ -141,3 +157,6 @@ fun SManga.copy(
     // KMK <--
 }
 // SY <--
+
+fun SManga.normalizedGenres(): List<String>? =
+    genres.map { it.trim() }.filterNot { it.isBlank() }.distinct().ifEmpty { null }

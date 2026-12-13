@@ -4,6 +4,7 @@
 package eu.kanade.domain.manga.model
 
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.normalizedGenres
 import tachiyomi.domain.manga.model.Manga
 import zoukan.desktop.domain.toSManga as desktopToSManga
 
@@ -15,7 +16,7 @@ fun Manga.copyFrom(other: SManga): Manga = copy(
     ogArtist = other.artist ?: ogArtist,
     ogThumbnailUrl = other.thumbnail_url ?: ogThumbnailUrl,
     ogDescription = other.description ?: ogDescription,
-    ogGenre = if (other.genre != null) other.getGenres() else ogGenre,
+    ogGenre = other.normalizedGenres() ?: ogGenre,
     ogStatus = other.status.toLong(),
     updateStrategy = other.update_strategy,
     initialized = other.initialized && initialized,

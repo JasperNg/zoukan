@@ -115,30 +115,32 @@ class AndroidStorageFolderTest {
                 title = fixture.localEntry
             }
             val update = local.getMangaUpdate(entry, emptyList(), fetchDetails = true, fetchChapters = true)
-            update.manga.title shouldBe "Harbor Atlas: Collected"
-            update.manga.author shouldBe "Cora Mapmaker"
-            update.manga.artist shouldBe "Dee Inkwell"
-            update.manga.description shouldBe "Charts of an invented coast."
-            update.manga.genre shouldBe "Adventure, Maps"
-            update.manga.status shouldBe SManga.COMPLETED
+            val details = update.manga()
+            details.title shouldBe "Harbor Atlas: Collected"
+            details.author shouldBe "Cora Mapmaker"
+            details.artist shouldBe "Dee Inkwell"
+            details.description shouldBe "Charts of an invented coast."
+            details.genres shouldBe listOf("Adventure", "Maps")
+            details.status shouldBe SManga.COMPLETED
             val cover = File(storage.local, "${fixture.localEntry}/cover.jpg")
-            update.manga.thumbnail_url shouldBe cover.toURI().toString()
+            details.thumbnail_url shouldBe cover.toURI().toString()
             ImageIO.read(cover).shouldNotBeNull()
-            update.chapters.map { it.url } shouldContainExactly listOf("${fixture.localEntry}/Chapter 2.cbz", "${fixture.localEntry}/Chapter 1")
-            update.chapters[0].name shouldBe "The Second Chart"
-            update.chapters[0].chapter_number shouldBe 2f
-            update.chapters[0].scanlator shouldBe "Atlas Team"
-            update.chapters[1].name shouldBe "Chapter 1"
-            update.chapters[1].chapter_number shouldBe 1f
-            local.getPageList(update.chapters[0]).size shouldBe 3
-            local.getPageList(update.chapters[1]).size shouldBe 2
+            val chapters = update.chapters()
+            chapters.map { it.url } shouldContainExactly listOf("${fixture.localEntry}/Chapter 2.cbz", "${fixture.localEntry}/Chapter 1")
+            chapters[0].name shouldBe "The Second Chart"
+            chapters[0].chapter_number shouldBe 2f
+            chapters[0].scanlator shouldBe "Atlas Team"
+            chapters[1].name shouldBe "Chapter 1"
+            chapters[1].chapter_number shouldBe 1f
+            local.getPageList(chapters[0]).size shouldBe 3
+            local.getPageList(chapters[1]).size shouldBe 2
             // An entry with no details or cover: Android and the desktop both note that it has no
             // ComicInfo.xml (.noxml) and take a cover from the first chapter
             val bare = SManga.create().apply {
                 url = fixture.localBareEntry
                 title = fixture.localBareEntry
             }
-            local.getMangaUpdate(bare, emptyList(), fetchDetails = true, fetchChapters = true).chapters.map { it.url } shouldContainExactly
+            local.getMangaUpdate(bare, emptyList(), fetchDetails = true, fetchChapters = true).chapters().map { it.url } shouldContainExactly
                 listOf("${fixture.localBareEntry}/Sketch 1.cbz")
 
             // The automatic backups: the newest Android one is found and reads

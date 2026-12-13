@@ -65,12 +65,13 @@ class LocalSourceTest {
             title = "Alpha"
         }
         val update = source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = true)
+        val details = update.manga()
         // Series details from the first chapter archive's ComicInfo.xml, now copied to the folder
-        update.manga.title shouldBe "Alpha Series"
-        update.manga.author shouldBe "W"
+        details.title shouldBe "Alpha Series"
+        details.author shouldBe "W"
         File(local, "Alpha/ComicInfo.xml").exists() shouldBe true
 
-        val chapters = update.chapters
+        val chapters = update.chapters()
         chapters.map { it.url } shouldContainExactly listOf("Alpha/Chapter 2.cbz", "Alpha/Chapter 1")
         chapters[0].name shouldBe "The second"
         chapters[0].scanlator shouldBe "TL"
@@ -78,7 +79,7 @@ class LocalSourceTest {
 
         // A cover from the first chapter
         LocalSource.findCover(File(local, "Alpha"))!!.name shouldBe "cover.png"
-        update.manga.thumbnail_url!! shouldStartWith "file:"
+        details.thumbnail_url!! shouldStartWith "file:"
 
         source.getPageList(chapters[0]).size shouldBe 10
         LocalFormat.open(source.chapterFile(chapters[1].url)).use { it.pageCount shouldBe 3 }
@@ -108,7 +109,7 @@ class LocalSourceTest {
         }
         val second = source.getMangaUpdate(manga.apply { title = "Series" }, emptyList(), fetchDetails = true, fetchChapters = false)
         // Chapter 2 wasn't in .noxml, so only Chapter 1 (still corrupt) is retried
-        second.manga.title shouldBe "Series"
+        second.manga().title shouldBe "Series"
         noXml.readLines() shouldContainExactly listOf("Chapter 1.cbz")
 
         // Fixing Chapter 1 allows the next scan to pick up ComicInfo.xml and remove .noxml
@@ -117,7 +118,7 @@ class LocalSourceTest {
             w.write(ComicInfoXml.FILE, ComicInfoXml(mapOf("Series" to "Fixed Series")).write().toByteArray())
         }
         val fixed = source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false)
-        fixed.manga.title shouldBe "Fixed Series"
+        fixed.manga().title shouldBe "Fixed Series"
         noXml.exists() shouldBe false
         File(entryDir, ComicInfoXml.FILE).exists() shouldBe true
     }
@@ -219,7 +220,7 @@ class LocalEncryptedCoverTest {
         plainCovers(entry) shouldBe emptyList()
         val archive = File(entry, "cover.cbi")
         archive.isFile shouldBe true
-        update.manga.thumbnail_url shouldBe archive.toURI().toString()
+        update.manga().thumbnail_url shouldBe archive.toURI().toString()
         CbzReader(archive) { password.toCharArray() }.use { reader ->
             reader.encrypted shouldBe true
             // One entry named as Android names it, holding the first page
@@ -228,7 +229,7 @@ class LocalEncryptedCoverTest {
         }
         LocalSource.readCoverArchive(archive) { password.toCharArray() } shouldBe testPng(3)
         // The cover archive is no chapter
-        update.chapters.map { it.url } shouldContainExactly listOf("Secret/Chapter 1.cbz")
+        update.chapters().map { it.url } shouldContainExactly listOf("Secret/Chapter 1.cbz")
         // No temporary file is left beside it
         entry.listFiles()!!.map { it.name }.sorted() shouldContainExactly listOf(".noxml", "Chapter 1.cbz", "cover.cbi")
     }
@@ -244,8 +245,8 @@ class LocalEncryptedCoverTest {
 
         archive.readBytes() shouldBe before
         plainCovers(entry) shouldBe emptyList()
-        update.manga.thumbnail_url shouldBe archive.toURI().toString()
-        update.chapters.map { it.url } shouldContainExactly listOf("Secret/Chapter 1.cbz")
+        update.manga().thumbnail_url shouldBe archive.toURI().toString()
+        update.chapters().map { it.url } shouldContainExactly listOf("Secret/Chapter 1.cbz")
     }
 
     @Test

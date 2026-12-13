@@ -140,7 +140,7 @@ class ArchivesTest {
             url = "Gamma"
             title = "Gamma"
         }
-        val chapters = source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = true).chapters
+        val chapters = source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = true).chapters()
         chapters.map { it.url } shouldContainExactly listOf("Gamma/Chapter 3.cb7")
         chapters[0].name shouldBe "Packed"
         source.getPageList(chapters[0]).size shouldBe 4

@@ -3,6 +3,7 @@ package eu.kanade.domain.manga.model
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.normalizedGenres
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
 import mihon.core.archive.CbzCrypto
@@ -43,7 +44,7 @@ fun Manga.toSManga(): SManga = SManga.create().also {
     it.artist = ogArtist
     it.author = ogAuthor
     it.description = ogDescription
-    it.genre = ogGenre.orEmpty().joinToString()
+    it.genres = ogGenre.orEmpty()
     it.status = ogStatus.toInt()
     // KMK -->
     // Hand the source's own cover URL to sources, like the other fields above. The user's custom
@@ -62,11 +63,7 @@ fun Manga.copyFrom(other: SManga): Manga {
     val artist = other.artist ?: ogArtist
     val thumbnailUrl = other.thumbnail_url ?: ogThumbnailUrl
     val description = other.description ?: ogDescription
-    val genres = if (other.genre != null) {
-        other.getGenres()
-    } else {
-        ogGenre
-    }
+    val genres = other.normalizedGenres() ?: ogGenre
     // SY <--
     return this.copy(
         // SY -->

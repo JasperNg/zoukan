@@ -8,8 +8,11 @@ import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.normalizedGenres
 import eu.kanade.tachiyomi.source.online.all.EHentai
 import eu.kanade.tachiyomi.source.online.all.MergedSource
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import logcat.LogPriority
 import mihon.domain.source.models.RemoteMangaUpdate
 import tachiyomi.core.common.util.lang.withIOContext
@@ -99,12 +102,14 @@ class UpdateMangaFromRemote(
         return try {
             val chapters = chapterRepository.getChapterByMangaId(manga.id)
                 .sortedBy { it.sourceOrder }
+            val sourceManga = manga.toSManga()
+            val sourceChapters = chapters.map(Chapter::toSChapter)
             val update = withIOContext {
                 // SY -->
                 if (source is EHentai) {
                     source.getMangaUpdate(
-                        manga = manga.toSManga(),
-                        chapters = chapters.map(Chapter::toSChapter),
+                        manga = sourceManga,
+                        chapters = sourceChapters,
                         fetchDetails = fetchDetails,
                         fetchChapters = fetchChapters,
                         throttleFunc = throttleFunc,
@@ -112,8 +117,8 @@ class UpdateMangaFromRemote(
                 } else {
                     // SY <--
                     source.getMangaUpdate(
-                        manga = manga.toSManga(),
-                        chapters = chapters.map(Chapter::toSChapter),
+                        manga = sourceManga,
+                        chapters = sourceChapters,
                         fetchDetails = fetchDetails,
                         fetchChapters = fetchChapters,
                     )
@@ -122,11 +127,17 @@ class UpdateMangaFromRemote(
             // KMK -->
             val updateResult = withIOContext {
                 // KMK <--
-                awaitUpdateFromSource(manga, update.manga, manualFetch)
+                val (remoteManga, remoteChapters) = coroutineScope {
+                    val mangaDeferred = if (fetchDetails) async { update.manga() } else null
+                    val chaptersDeferred = if (fetchChapters && source !is MergedSource) async { update.chapters() } else null
+                    mangaDeferred?.await() to chaptersDeferred?.await()
+                }
+                awaitUpdateFromSource(manga, remoteManga ?: sourceManga, manualFetch)
+                val chaptersToSync = remoteChapters ?: sourceChapters
                 // SY -->
                 val newChapters = if (source is MergedSource) {
                     source.fetchChaptersAndSync(manga, downloadChapters = manualFetch)
-                } else if (!fetchChapters && update.chapters.isEmpty()) {
+                } else if (!fetchChapters && chaptersToSync.isEmpty()) {
                     // KMK -->
                     // Callers that don't fetch chapters pass the entry's DB chapters as update.chapters. If there
                     // are none, syncing would fail with NoChaptersException even though nothing was fetched.
@@ -135,7 +146,7 @@ class UpdateMangaFromRemote(
                 } else {
                     // SY <--
                     syncChaptersWithSource.await(
-                        rawSourceChapters = update.chapters,
+                        rawSourceChapters = chaptersToSync,
                         manga = manga,
                         source = source,
                         manualFetch = manualFetch,
@@ -202,7 +213,7 @@ class UpdateMangaFromRemote(
                 author = remoteManga.author,
                 artist = remoteManga.artist,
                 description = remoteManga.description,
-                genre = remoteManga.getGenres(),
+                genre = remoteManga.normalizedGenres(),
                 thumbnailUrl = thumbnailUrl,
                 status = remoteManga.status.toLong(),
                 updateStrategy = remoteManga.update_strategy,

@@ -33,7 +33,7 @@ private suspend fun UrlImportableSource.importAddress(address: String): MangasPa
     if (!runCatching { matchesUri(uri) }.getOrDefault(false)) return MangasPage(emptyList(), false)
     val mangaUrl = runCatching { mapUrlToMangaUrl(uri) }.getOrNull() ?: return MangasPage(emptyList(), false)
     val manga = SManga.create().apply { url = cleanMangaUrl(mangaUrl) }
-    val details = getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga
+    val details = getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     details.url = manga.url
     return MangasPage(listOf(details), false)
 }

@@ -1,6 +1,7 @@
 package mihon.domain.manga.model
 
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.normalizedGenres
 import tachiyomi.domain.manga.model.Manga
 
 fun SManga.toDomainManga(sourceId: Long): Manga {
@@ -11,7 +12,7 @@ fun SManga.toDomainManga(sourceId: Long): Manga {
         ogArtist = artist,
         ogAuthor = author,
         ogDescription = description,
-        ogGenre = getGenres(),
+        ogGenre = normalizedGenres(),
         ogStatus = status.toLong(),
         ogThumbnailUrl = thumbnail_url,
         // SY <--

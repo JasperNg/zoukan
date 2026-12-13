@@ -260,12 +260,12 @@ class CompatibilityHarness(
         val query = manga.title.split(' ').firstOrNull { it.length >= 3 } ?: manga.title
         row.search = optional(row, "search") { "ok ${source.getSearchManga(1, query, source.getFilterList()).mangas.size}" }
 
-        // extensions-lib 1.6 fetches details and chapters in one call
+        // extensions-lib 1.6+ fetches details and chapters in one call
         val update = step(row, "details") {
-            source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = true)
+            source.getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = true).also { it.manga() }
         }
         row.details = "ok"
-        val chapters = update.chapters
+        val chapters = step(row, "chapters") { update.chapters() }
         row.chapters = "ok ${chapters.size}"
         if (chapters.isEmpty()) {
             row.error = "chapters: empty"

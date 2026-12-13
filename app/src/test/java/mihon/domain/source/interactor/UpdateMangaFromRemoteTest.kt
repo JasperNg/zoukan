@@ -5,6 +5,7 @@ import eu.kanade.domain.manga.model.toSManga
 import eu.kanade.tachiyomi.data.cache.CoverCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import io.kotest.matchers.shouldBe
@@ -60,7 +61,7 @@ class UpdateMangaFromRemoteTest {
     fun `update without details keeps the source cover URL and the cover cache`() = runBlocking<Unit> {
         // Like a source that skips the details request: it hands back the SManga it was given
         val source = mockk<Source> {
-            coEvery { getMangaUpdate(any(), any(), false, true) } answers { SMangaUpdate(firstArg(), secondArg()) }
+            coEvery { getMangaUpdate(any(), any(), false, true) } answers { SMangaUpdate(firstArg<SManga>(), secondArg<List<SChapter>>()) }
         }
 
         updateMangaFromRemote(source, manga, fetchDetails = false, fetchChapters = true).isSuccess shouldBe true
@@ -79,13 +80,50 @@ class UpdateMangaFromRemoteTest {
                     title = "Title"
                     thumbnail_url = NEW_SOURCE_URL
                 }
-                SMangaUpdate(details, secondArg())
+                SMangaUpdate(details, secondArg<List<SChapter>>())
             }
         }
 
         updateMangaFromRemote(source, manga, fetchDetails = true, fetchChapters = true).isSuccess shouldBe true
 
         mangaUpdate.captured.thumbnailUrl shouldBe NEW_SOURCE_URL
+    }
+
+    @Test
+    fun `toSManga preserves comma-containing genres and callback update only invokes requested callbacks`() = runBlocking<Unit> {
+        val mangaWithCommaGenre = spyk(
+            Manga.create().copy(
+                id = 1L,
+                source = 2L,
+                url = "/manga/1",
+                ogTitle = "Title",
+                ogGenre = listOf("Action, Adventure", "Sci-Fi"),
+                ogThumbnailUrl = SOURCE_URL,
+            ),
+        ).also { every { it.thumbnailUrl } returns CUSTOM_URL }
+        mangaWithCommaGenre.toSManga().genres shouldBe listOf("Action, Adventure", "Sci-Fi")
+
+        var mangaCalls = 0
+        var chapterCalls = 0
+        val source = mockk<Source> {
+            coEvery { getMangaUpdate(any(), any(), any(), any()) } answers {
+                SMangaUpdate(
+                    manga = {
+                        mangaCalls++
+                        error("should not invoke manga callback when fetchDetails is false")
+                    },
+                    chapters = {
+                        chapterCalls++
+                        emptyList()
+                    },
+                )
+            }
+        }
+
+        updateMangaFromRemote(source, mangaWithCommaGenre, fetchDetails = false, fetchChapters = true).isSuccess shouldBe true
+        mangaCalls shouldBe 0
+        chapterCalls shouldBe 1
+        mangaUpdate.captured.genre shouldBe listOf("Action, Adventure", "Sci-Fi")
     }
 
     private companion object {

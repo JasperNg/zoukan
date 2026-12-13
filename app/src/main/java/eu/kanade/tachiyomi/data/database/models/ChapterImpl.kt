@@ -2,6 +2,7 @@
 
 package eu.kanade.tachiyomi.data.database.models
 
+import eu.kanade.tachiyomi.source.model.SChapter
 import kotlinx.serialization.json.JsonObject
 import mihon.core.common.extensions.EMPTY
 
@@ -15,7 +16,16 @@ class ChapterImpl : Chapter {
 
     override lateinit var name: String
 
-    override var scanlator: String? = null
+    @Deprecated("Provide SChapter.scanlators instead")
+    override var scanlator: String?
+        get() = scanlators.mapNotNull { it.trim().ifEmpty { null } }.joinToString().ifEmpty { null }
+        set(value) {
+            scanlators = listOfNotNull(value?.trim()?.ifEmpty { null })
+        }
+
+    override var scanlators: List<String> = emptyList()
+
+    override var thumbnail: SChapter.Thumbnail? = null
 
     override var read: Boolean = false
 

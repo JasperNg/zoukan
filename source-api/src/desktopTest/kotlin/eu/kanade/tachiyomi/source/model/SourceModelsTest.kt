@@ -60,12 +60,15 @@ class SourceModelsTest {
 
     @Test
     fun `genres are split on comma and space, trimmed, without blanks or repeats`() {
-        fun genres(genre: String?) = SManga.create().apply { this.genre = genre }.getGenres()
+        fun genres(genre: String?) = SManga.create().apply {
+            @Suppress("DEPRECATION")
+            this.genre = genre
+        }.genres
         genres("Action, Drama ,  Action, , Sci-Fi") shouldBe listOf("Action", "Drama", "Sci-Fi")
         genres("Action, Drama, Action") shouldBe listOf("Action", "Drama")
         genres("Comedy,Romance") shouldBe listOf("Comedy,Romance")
-        genres(null) shouldBe null
-        genres("  ") shouldBe null
+        genres(null) shouldBe emptyList()
+        genres("  ") shouldBe emptyList()
     }
 
     @Test
@@ -143,12 +146,12 @@ class SourceModelsTest {
         val source = FakeCatalogue({ fetched }, { listOf(SChapter("New", "/c/2")) })
 
         source.getMangaUpdate(given, known, fetchDetails = false, fetchChapters = true).let {
-            it.manga shouldBe given
-            it.chapters.map { c -> c.name } shouldBe listOf("New")
+            it.manga() shouldBe given
+            it.chapters().map { c -> c.name } shouldBe listOf("New")
         }
         source.getMangaUpdate(given, known, fetchDetails = true, fetchChapters = false).let {
-            it.manga shouldBe fetched
-            it.chapters shouldBe known
+            it.manga() shouldBe fetched
+            it.chapters() shouldBe known
         }
     }
 
@@ -158,5 +161,176 @@ class SourceModelsTest {
         shouldThrow<IllegalStateException> {
             source.getMangaUpdate(fullManga(), emptyList(), fetchDetails = true, fetchChapters = true)
         }.message shouldBe "details failed"
+    }
+
+    @Test
+    fun `tachiyomix 1_7 binary contract symbols and 1_6 compatibility methods exist`() {
+        val thumbnailClass = Class.forName("eu.kanade.tachiyomi.source.model.SChapter\$Thumbnail")
+        thumbnailClass.getConstructor(String::class.java, Double::class.javaPrimitiveType)
+        thumbnailClass.getMethod("getUrl")
+        thumbnailClass.getMethod("getAspectRatio")
+
+        SChapter::class.java.getMethod("getThumbnail")
+        SChapter::class.java.getMethod("setThumbnail", thumbnailClass)
+        SChapter::class.java.getMethod("getScanlators")
+        SChapter::class.java.getMethod("setScanlators", List::class.java)
+
+        SManga::class.java.getMethod("getGenres")
+        SManga::class.java.getMethod("setGenres", List::class.java)
+
+        SMangaUpdate::class.java.getConstructor(
+            Function1::class.java,
+            Function1::class.java,
+            Function1::class.java,
+        )
+        SMangaUpdate::class.java.getConstructor(SManga::class.java, List::class.java)
+        SMangaUpdate::class.java.declaredMethods.single {
+            it.name == "getManga" && it.parameterCount == 0 && it.returnType == SManga::class.java
+        }
+        SMangaUpdate::class.java.declaredMethods.single {
+            it.name == "getChapters" && it.parameterCount == 0 && it.returnType == List::class.java
+        }
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun `scanlators and deprecated scanlator stay synchronized`() {
+        val chapter = SChapter.create().apply {
+            url = "/c/1"
+            name = "Chapter 1"
+        }
+        chapter.scanlators shouldBe emptyList()
+        chapter.scanlator shouldBe null
+
+        chapter.scanlators = listOf("Group A", "Group B")
+        chapter.scanlator shouldBe "Group A, Group B"
+
+        chapter.scanlator = "  Solo  "
+        chapter.scanlators shouldBe listOf("Solo")
+        chapter.scanlator shouldBe "Solo"
+
+        chapter.scanlator = "   "
+        chapter.scanlators shouldBe emptyList()
+        chapter.scanlator shouldBe null
+
+        chapter.scanlator = null
+        chapter.scanlators shouldBe emptyList()
+
+        chapter.scanlators = listOf("", " Group A ", "  ")
+        chapter.scanlator shouldBe "Group A"
+
+        chapter.scanlators = listOf(" ", "")
+        chapter.scanlator shouldBe null
+    }
+
+    @Test
+    fun `chapter thumbnail and multi-entry scanlators survive copyFrom`() {
+        val source = SChapter.create().apply {
+            url = "/c/2"
+            name = "Chapter 2"
+            scanlators = listOf("Team One", "Team Two")
+            thumbnail = SChapter.Thumbnail("https://example.org/thumb.jpg", 1.5)
+        }
+        source.thumbnail!!.aspectRatio shouldBe 1.5
+        SChapter.Thumbnail("https://example.org/default.jpg").aspectRatio shouldBe 1.0
+
+        val target = SChapter.create().apply {
+            url = "/old"
+            name = "Old"
+        }
+        target.copyFrom(source)
+        target.scanlators shouldBe listOf("Team One", "Team Two")
+        target.thumbnail!!.url shouldBe "https://example.org/thumb.jpg"
+        target.thumbnail!!.aspectRatio shouldBe 1.5
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun `genres preserve commas and sync with deprecated genre`() {
+        val manga = SManga.create().apply {
+            url = "/m/1"
+            title = "Series"
+            genres = listOf("Action, Adventure", "Sci-Fi")
+        }
+        manga.genres shouldBe listOf("Action, Adventure", "Sci-Fi")
+        manga.genre shouldBe "Action, Adventure, Sci-Fi"
+
+        val copied = manga.copy()
+        copied.genres shouldBe listOf("Action, Adventure", "Sci-Fi")
+
+        val namedCopy = manga.copy(title = "Renamed")
+        namedCopy.genres shouldBe listOf("Action, Adventure", "Sci-Fi")
+
+        manga.genres = emptyList()
+        manga.genre shouldBe null
+        manga.normalizedGenres() shouldBe null
+
+        manga.genres = listOf("  ", " Action ", "Action", "Drama")
+        manga.normalizedGenres() shouldBe listOf("Action", "Drama")
+
+        manga.genres = listOf(" ", "")
+        manga.normalizedGenres() shouldBe null
+    }
+
+    @Test
+    fun `callback SMangaUpdate invokes callbacks lazily and legacy 2-arg constructor works via reflection`() = runBlocking<Unit> {
+        var mangaCalls = 0
+        var chaptersCalls = 0
+        var relatedCalls = 0
+        val remoteManga = SManga("/m/1", "Remote")
+        val remoteChapters = listOf(SChapter("Ch 1", "/c/1"))
+        val remoteRelated = listOf(SManga("/m/2", "Related"))
+
+        val callbackUpdate = SMangaUpdate(
+            manga = {
+                mangaCalls++
+                remoteManga
+            },
+            chapters = {
+                chaptersCalls++
+                remoteChapters
+            },
+            related = {
+                relatedCalls++
+                remoteRelated
+            },
+        )
+
+        mangaCalls shouldBe 0
+        chaptersCalls shouldBe 0
+        relatedCalls shouldBe 0
+
+        callbackUpdate.manga() shouldBe remoteManga
+        mangaCalls shouldBe 1
+        chaptersCalls shouldBe 0
+
+        callbackUpdate.chapters() shouldBe remoteChapters
+        chaptersCalls shouldBe 1
+
+        callbackUpdate.related?.invoke() shouldBe remoteRelated
+        relatedCalls shouldBe 1
+
+        // Callback-built SMangaUpdate rejects legacy 1.6 getters
+        val legacyGetManga = SMangaUpdate::class.java.declaredMethods.single {
+            it.name == "getManga" && it.parameterCount == 0 && it.returnType == SManga::class.java
+        }
+        val legacyGetChapters = SMangaUpdate::class.java.declaredMethods.single {
+            it.name == "getChapters" && it.parameterCount == 0 && it.returnType == List::class.java
+        }
+        shouldThrow<java.lang.reflect.InvocationTargetException> {
+            legacyGetManga.invoke(callbackUpdate)
+        }.cause!!.let { it::class shouldBe IllegalStateException::class }
+        shouldThrow<java.lang.reflect.InvocationTargetException> {
+            legacyGetChapters.invoke(callbackUpdate)
+        }.cause!!.let { it::class shouldBe IllegalStateException::class }
+
+        // Legacy 2-arg constructor works for both legacy getters and suspend callbacks
+        val legacyCtor = SMangaUpdate::class.java.getConstructor(SManga::class.java, List::class.java)
+        val legacyUpdate = legacyCtor.newInstance(remoteManga, remoteChapters)
+        legacyGetManga.invoke(legacyUpdate) shouldBe remoteManga
+        legacyGetChapters.invoke(legacyUpdate) shouldBe remoteChapters
+        legacyUpdate.manga() shouldBe remoteManga
+        legacyUpdate.chapters() shouldBe remoteChapters
+        legacyUpdate.related shouldBe null
     }
 }

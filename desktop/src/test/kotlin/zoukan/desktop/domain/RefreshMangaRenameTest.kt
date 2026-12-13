@@ -331,4 +331,60 @@ class RefreshMangaRenameTest {
         source.list()!!.sorted() shouldBe listOf("Café Two", ascii("Café Two")).sorted()
         updates.captured.title shouldBe "Café Two"
     }
+
+    @Test
+    fun `callback SMangaUpdate only invokes the callbacks asked for and preserves existing genres when empty`() = runBlocking<Unit> {
+        setUp()
+        var mangaCalls = 0
+        var chapterCalls = 0
+        val sync = mockk<SyncChapters> { coEvery { await(any(), any(), any()) } returns emptyList() }
+        val chapterRepository = mockk<ChapterRepository> { coEvery { getChapterByMangaId(1) } returns listOf(chapter) }
+        val mangaRepository = mockk<MangaRepository> {
+            coEvery { update(capture(updates)) } returns true
+            coEvery { getMangaById(1) } returns old
+        }
+        every { libraryPreferences.updateMangaTitles() } returns pref(true)
+        val refresh = RefreshManga(sourceManager, chapterRepository, mangaRepository, sync, libraryPreferences, manager)
+
+        val callbackSource = mockk<Source>(relaxed = true) {
+            coEvery { getMangaUpdate(any(), any(), any(), any()) } answers {
+                SMangaUpdate(
+                    manga = {
+                        mangaCalls++
+                        SManga.create().apply {
+                            url = "/m/1"
+                            title = "Old title"
+                            genres = emptyList()
+                        }
+                    },
+                    chapters = {
+                        chapterCalls++
+                        emptyList()
+                    },
+                )
+            }
+        }
+
+        refresh(old, fetchDetails = true, fetchChapters = false, source = callbackSource)
+        mangaCalls shouldBe 1
+        chapterCalls shouldBe 0
+        updates.captured.genre.shouldBeNull()
+
+        refresh(old, fetchDetails = false, fetchChapters = true, source = callbackSource)
+        mangaCalls shouldBe 1
+        chapterCalls shouldBe 1
+
+        refresh(old, fetchDetails = true, fetchChapters = true, source = callbackSource)
+        mangaCalls shouldBe 2
+        chapterCalls shouldBe 2
+
+        val commaGenreManga = Manga.create().copy(
+            id = 2L,
+            source = 7L,
+            url = "/m/2",
+            ogTitle = "Comma",
+            ogGenre = listOf("Action, Adventure", "Sci-Fi"),
+        )
+        commaGenreManga.toSManga().genres shouldBe listOf("Action, Adventure", "Sci-Fi")
+    }
 }
