@@ -68,6 +68,7 @@ import java.net.UnknownHostException
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import javax.swing.SwingUtilities
 
@@ -264,6 +265,29 @@ class JcefRuntimeAndSettingsTest {
             releaseStarter.countDown()
             caller1.join(5_000)
             caller2.join(5_000)
+            CefHelper.requestStart = previousRequestStart
+            JcefRuntime.resetStartStateForTest()
+        }
+    }
+
+    @Test
+    fun `immediate retry after failure clears stale failure and starts a new attempt`() {
+        val previousRequestStart = CefHelper.requestStart
+        try {
+            repeat(50) {
+                JcefRuntime.resetStartStateForTest()
+                val app = mockk<CefApp>()
+                val attempts = AtomicInteger(0)
+                CefHelper.requestStart = {
+                    JcefRuntime.requestStartWith {
+                        if (attempts.incrementAndGet() == 1) error("transient") else app
+                    }
+                }
+                JcefRuntime.awaitApp(timeoutMs = 5_000) shouldBe null
+                JcefRuntime.awaitApp(timeoutMs = 5_000) shouldBe app
+                attempts.get() shouldBe 2
+            }
+        } finally {
             CefHelper.requestStart = previousRequestStart
             JcefRuntime.resetStartStateForTest()
         }

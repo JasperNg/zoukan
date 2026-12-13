@@ -164,10 +164,12 @@ object JcefRuntime {
         thread(name = "jcef-start", isDaemon = true) {
             val result = runCatching { starter() }
                 .onFailure { logcat(LogPriority.ERROR, it) { "Starting Chromium failed" } }
-            // Publish the result before allowing a retry so a new attempt's reset to
-            // Result.success(null) cannot be overwritten by a stale Result.failure
-            CefHelper.cefApp.value = result
-            if (result.isFailure) requested.set(false)
+            // Publish the result and clear requested together under startLock so a caller
+            // retrying as soon as Result.failure arrives cannot see requested == true
+            synchronized(startLock) {
+                CefHelper.cefApp.value = result
+                if (result.isFailure) requested.set(false)
+            }
         }
     }
 
