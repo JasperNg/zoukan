@@ -730,6 +730,241 @@ class PagedViewerTest {
                 model.state.value.currentPage shouldBe 3
                 model.state.value.pageNumber shouldBe "4 / 4"
             }
+
+        @Test
+        fun `relayout changing spread at the same pager index updates currentPage`() =
+            runDesktopComposeUiTest(width = 800, height = 600, effectContext = e2eEffectContext()) {
+                val store = TestPreferenceStore()
+                val prefs = DesktopPreferences(store).apply {
+                    pageLayout().set(1) // Double pages
+                    pageTransitionsPager().set(false)
+                    showNavigationOverlayNewUser().set(false)
+                    defaultReadingMode().set(ReadingModes.LEFT_TO_RIGHT)
+                }
+                val manga = Manga.create().copy(id = 1, source = 4242, initialized = true)
+                val chapter = Chapter.create().copy(id = 10, mangaId = 1, name = "Chapter 1", url = "/c/1")
+                val pages = List(4) { Page(it, imageUrl = "https://example.invalid/${it + 1}.png") }
+                val bytes = List(4) { pngBytes(0x112233 * (it + 1)) }
+                val source = mockk<HttpSource>(relaxed = true) {
+                    coEvery { getPageList(any()) } returns pages
+                    coEvery { getImage(any()) } answers {
+                        val page = firstArg<Page>()
+                        Response.Builder()
+                            .request(Request.Builder().url(page.imageUrl!!).build())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(bytes[page.index].toResponseBody("image/png".toMediaType()))
+                            .build()
+                    }
+                }
+                val model = ReaderScreenModel(
+                    mangaId = manga.id,
+                    initialChapterId = chapter.id,
+                    getManga = mockk { coEvery { await(manga.id) } returns manga },
+                    getChapters = mockk { coEvery { await(manga.id) } returns listOf(chapter) },
+                    sourceManager = mockk { every { get(any<Long>()) } returns source },
+                    updateChapter = mockk(relaxed = true),
+                    upsertHistory = mockk(relaxed = true),
+                    mangaRepository = mockk(relaxed = true),
+                    downloadManager = mockk<DownloadManager>(relaxed = true) {
+                        every { findChapter(any(), any()) } returns null
+                        every { isDownloaded(any(), any()) } returns false
+                    },
+                    cbzPassword = mockk(relaxed = true),
+                    downloadPreferences = DownloadPreferences(store),
+                    libraryPreferences = LibraryPreferences(store),
+                    preferences = prefs,
+                    incognitoPolicy = lazyOf(mockk { every { isOn(any()) } returns true }),
+                    syncManager = lazyOf(mockk(relaxed = true)),
+                    trackChapters = lazyOf(mockk(relaxed = true)),
+                    appScope = app,
+                ).also { models += it }
+
+                runBlocking { withTimeout(5_000) { model.state.first { it.pages.size == 4 && !it.loading } } }
+
+                val actions = ReaderActions()
+                var widePages by mutableStateOf(emptySet<Int>())
+                setContent {
+                    val state by model.state.collectAsState()
+                    val content = remember(
+                        state.pages,
+                        state.chapter,
+                        state.previousChapter,
+                        state.nextChapter,
+                        state.readingMode,
+                        state.startPage,
+                        widePages,
+                        state.shiftDoublePages,
+                        state.generation,
+                    ) {
+                        ViewerContent(
+                            pages = state.pages,
+                            chapter = state.chapter,
+                            previousChapter = state.previousChapter,
+                            nextChapter = state.nextChapter,
+                            readingMode = state.readingMode,
+                            startPage = state.startPage,
+                            widePages = widePages,
+                            shiftDoublePages = state.shiftDoublePages,
+                            generation = state.generation,
+                        )
+                    }
+                    PagedViewer(
+                        model = model,
+                        content = content,
+                        actions = actions,
+                        fitMode = FitModes.FIT_SCREEN,
+                        background = Color.Black,
+                        foreground = Color.White,
+                    )
+                }
+
+                waitUntil(timeoutMillis = 5_000) {
+                    onAllNodesWithTag("page-image").fetchSemanticsNodes().isNotEmpty() &&
+                        model.state.value.pages[0].state.value is ReaderPage.State.Ready
+                }
+                waitForIdle()
+
+                // Go to [1, 2] at pager index 2
+                runOnUiThread { actions.goTo(1) }
+                waitUntil(timeoutMillis = 5_000) { model.state.value.currentPage == 2 }
+                waitForIdle()
+                model.state.value.firstShownPage shouldBe 1
+                model.state.value.pageNumber shouldBe "2-3 / 4"
+
+                // Page 2 decodes wide: [0], [1, 2], [3] -> [0], [1], [2], [3].
+                // Target pager index stays 2, but spread at index 2 changed from [1, 2] to [1].
+                widePages = setOf(2)
+                waitUntil(timeoutMillis = 5_000) { model.state.value.currentPage == 1 }
+                waitForIdle()
+                model.state.value.firstShownPage shouldBe 1
+                model.state.value.pageNumber shouldBe "2 / 4"
+            }
+
+        @Test
+        fun `relayout shrinking spreads mid-turn does not fire openNext on stale settledPage`() =
+            runDesktopComposeUiTest(width = 800, height = 600, effectContext = e2eEffectContext()) {
+                val store = TestPreferenceStore()
+                val prefs = DesktopPreferences(store).apply {
+                    pageLayout().set(1) // Double pages
+                    pageTransitionsPager().set(true)
+                    alwaysShowChapterTransition().set(false)
+                    showNavigationOverlayNewUser().set(false)
+                    defaultReadingMode().set(ReadingModes.LEFT_TO_RIGHT)
+                }
+                val manga = Manga.create().copy(id = 1, source = 4242, initialized = true)
+                val chapter1 = Chapter.create().copy(id = 10, mangaId = 1, name = "Chapter 1", url = "/c/1", chapterNumber = 1f)
+                val chapter2 = Chapter.create().copy(id = 20, mangaId = 1, name = "Chapter 2", url = "/c/2", chapterNumber = 2f)
+                val pages = List(4) { Page(it, imageUrl = "https://example.invalid/${it + 1}.png") }
+                val bytes = List(4) { pngBytes(0x112233 * (it + 1)) }
+                val chapterLoads = AtomicInteger(0)
+                val source = mockk<HttpSource>(relaxed = true) {
+                    coEvery { getPageList(any()) } answers {
+                        chapterLoads.incrementAndGet()
+                        pages
+                    }
+                    coEvery { getImage(any()) } answers {
+                        val page = firstArg<Page>()
+                        Response.Builder()
+                            .request(Request.Builder().url(page.imageUrl!!).build())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(bytes[page.index].toResponseBody("image/png".toMediaType()))
+                            .build()
+                    }
+                }
+                val model = ReaderScreenModel(
+                    mangaId = manga.id,
+                    initialChapterId = chapter1.id,
+                    getManga = mockk { coEvery { await(manga.id) } returns manga },
+                    getChapters = mockk { coEvery { await(manga.id) } returns listOf(chapter1, chapter2) },
+                    sourceManager = mockk { every { get(any<Long>()) } returns source },
+                    updateChapter = mockk(relaxed = true),
+                    upsertHistory = mockk(relaxed = true),
+                    mangaRepository = mockk(relaxed = true),
+                    downloadManager = mockk<DownloadManager>(relaxed = true) {
+                        every { findChapter(any(), any()) } returns null
+                        every { isDownloaded(any(), any()) } returns false
+                    },
+                    cbzPassword = mockk(relaxed = true),
+                    downloadPreferences = DownloadPreferences(store),
+                    libraryPreferences = LibraryPreferences(store),
+                    preferences = prefs,
+                    incognitoPolicy = lazyOf(mockk { every { isOn(any()) } returns true }),
+                    syncManager = lazyOf(mockk(relaxed = true)),
+                    trackChapters = lazyOf(mockk(relaxed = true)),
+                    appScope = app,
+                ).also { models += it }
+
+                runBlocking { withTimeout(5_000) { model.state.first { it.pages.size == 4 && !it.loading } } }
+
+                val actions = ReaderActions()
+                // Start with [0], [1], [2], [3] (4 spreads: index 4 is [3], index 5 is next transition)
+                var widePages by mutableStateOf(setOf(1, 2))
+                setContent {
+                    val state by model.state.collectAsState()
+                    val content = remember(
+                        state.pages,
+                        state.chapter,
+                        state.previousChapter,
+                        state.nextChapter,
+                        state.readingMode,
+                        state.startPage,
+                        widePages,
+                        state.shiftDoublePages,
+                        state.generation,
+                    ) {
+                        ViewerContent(
+                            pages = state.pages,
+                            chapter = state.chapter,
+                            previousChapter = state.previousChapter,
+                            nextChapter = state.nextChapter,
+                            readingMode = state.readingMode,
+                            startPage = state.startPage,
+                            widePages = widePages,
+                            shiftDoublePages = state.shiftDoublePages,
+                            generation = state.generation,
+                        )
+                    }
+                    PagedViewer(
+                        model = model,
+                        content = content,
+                        actions = actions,
+                        fitMode = FitModes.FIT_SCREEN,
+                        background = Color.Black,
+                        foreground = Color.White,
+                    )
+                }
+
+                waitUntil(timeoutMillis = 5_000) {
+                    onAllNodesWithTag("page-image").fetchSemanticsNodes().isNotEmpty() &&
+                        model.state.value.pages[0].state.value is ReaderPage.State.Ready
+                }
+                waitForIdle()
+
+                runOnUiThread { actions.goTo(2) }
+                waitUntil(timeoutMillis = 5_000) { model.state.value.currentPage == 2 }
+                waitForIdle()
+
+                // Animate from index 3 ([2]) to index 4 ([3]), then shrink spreads to [0], [1, 2], [3]
+                // where index 4 is the skipped next-chapter transition.
+                mainClock.autoAdvance = false
+                runOnUiThread { actions.next() }
+                mainClock.advanceTimeByFrame()
+
+                widePages = emptySet()
+                mainClock.advanceTimeByFrame()
+
+                mainClock.autoAdvance = true
+                waitUntil(timeoutMillis = 5_000) { model.state.value.currentPage == 3 }
+                waitForIdle()
+                model.state.value.chapter?.id shouldBe chapter1.id
+                model.state.value.currentPage shouldBe 3
+                model.state.value.pageNumber shouldBe "4 / 4"
+                chapterLoads.get() shouldBe 1
+            }
     }
 
     @Nested

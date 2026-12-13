@@ -24,6 +24,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import zoukan.desktop.app.ReadingModes
@@ -139,14 +141,34 @@ fun PagedViewer(
     }
 
     // ZOUKAN -->
-    // The spreads the pager was last laid out with, to read its position through them
-    val laidOut = remember { arrayOfNulls<List<Spread>>(1) }
+    // The spreads the pager was last laid out with, to read its position through them.
+    // While a relayout is pending (waiting for an in-flight turn to finish and snapping the pager
+    // to its new spread index), settledPage handling is suppressed so an old index is never read
+    // against the new spreads.
+    val laidOut = remember { mutableStateOf<List<Spread>?>(null) }
     val laidOutDouble = remember { booleanArrayOf(double) }
-    LaunchedEffect(spreads) {
-        val old = laidOut[0]
-        if (old == null) {
-            laidOut[0] = spreads
+    val pendingRelayout = remember { mutableStateOf(false) }
+    SideEffect {
+        if (laidOut.value == null) {
+            laidOut.value = spreads
             laidOutDouble[0] = double
+            pendingRelayout.value = false
+        } else {
+            pendingRelayout.value = laidOut.value != spreads || laidOutDouble[0] != double
+        }
+    }
+    LaunchedEffect(spreads, double) {
+        val old = laidOut.value
+        if (old == null) {
+            Snapshot.withMutableSnapshot {
+                laidOut.value = spreads
+                laidOutDouble[0] = double
+                pendingRelayout.value = false
+            }
+            return@LaunchedEffect
+        }
+        if (old == spreads && laidOutDouble[0] == double) {
+            pendingRelayout.value = false
             return@LaunchedEffect
         }
         // Wait for any in-flight turn animation to finish before adjusting the pager index, so
@@ -154,24 +176,37 @@ fun PagedViewer(
         if (pagerState.isScrollInProgress) {
             snapshotFlow { pagerState.isScrollInProgress }.first { !it }
         }
-        val currentOld = laidOut[0]!!
+        val currentOld = laidOut.value!!
         val layoutSwitched = laidOutDouble[0] != double
-        laidOut[0] = spreads
-        laidOutDouble[0] = double
         val target = PagedPager.relayoutTarget(currentOld, spreads, pagerState.targetPage, layoutSwitched) { model.state.value.currentPage }
-        if (target != pagerState.currentPage) pagerState.scrollToPage(target)
+        if (target != pagerState.currentPage || target != pagerState.settledPage) pagerState.scrollToPage(target)
+        Snapshot.withMutableSnapshot {
+            laidOut.value = spreads
+            laidOutDouble[0] = double
+            pendingRelayout.value = false
+        }
     }
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.settledPage }.distinctUntilChanged().collect { index ->
-            // Leaving a page resets its zoom, as on Android
-            zoomController.retainOnly(index)
-            val (previousShown, nextShown) = latestShown
-            val settled = PagedPager.settled(index, latestSpreads, previousShown, nextShown)
-            settled.spread?.let { model.onPageChanged(it.last, first = it.first) }
-            // A drag onto a skipped transition opens that chapter
-            if (settled.openPrevious) model.previousChapter(atEnd = true)
-            if (settled.openNext) model.nextChapter()
+        snapshotFlow {
+            if (pendingRelayout.value) {
+                null
+            } else {
+                val index = pagerState.settledPage
+                index to laidOut.value?.getOrNull(index - 1)
+            }
         }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .collect { (index, _) ->
+                // Leaving a page resets its zoom, as on Android
+                zoomController.retainOnly(index)
+                val (previousShown, nextShown) = latestShown
+                val settled = PagedPager.settled(index, latestSpreads, previousShown, nextShown)
+                settled.spread?.let { model.onPageChanged(it.last, first = it.first) }
+                // A drag onto a skipped transition opens that chapter
+                if (settled.openPrevious) model.previousChapter(atEnd = true)
+                if (settled.openNext) model.nextChapter()
+            }
     }
     // ZOUKAN <--
 
