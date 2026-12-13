@@ -55,6 +55,7 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -79,20 +80,25 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.RegisterExtension
 import org.junit.jupiter.api.io.TempDir
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.interactor.SetMangaCategories
 import tachiyomi.domain.category.model.Category
+import tachiyomi.domain.manga.interactor.GetCustomMangaInfo
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaWithChapterCount
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_select_all
 import tachiyomi.i18n.manga_added_library
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addSingleton
 import zoukan.desktop.app.Toasts
 import zoukan.desktop.compat.localized
 import zoukan.desktop.library.AddToLibrary
 import zoukan.desktop.testing.Await
+import zoukan.desktop.testing.FreshInjekt
 import zoukan.desktop.ui.browse.BulkFavorite
 import zoukan.desktop.ui.browse.BulkLibraryAdd
 import zoukan.desktop.ui.browse.QuickLibraryToggle
@@ -356,12 +362,17 @@ class CommonUiControlsAndSelectionTest {
     @Nested
     inner class ListSelectionAndAddController {
 
+        @JvmField
+        @RegisterExtension
+        val injekt = FreshInjekt()
+
         private val main = Executors.newSingleThreadExecutor { Thread(it, "common-test-main") }.asCoroutineDispatcher()
         private val toastCollectorScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         private val toasts = CopyOnWriteArrayList<String>()
 
         @BeforeEach
         fun setUp() {
+            Injekt.addSingleton(mockk<GetCustomMangaInfo> { every { this@mockk.get(any()) } returns null })
             Dispatchers.setMain(main)
             toasts.clear()
             toastCollectorScope.launch(start = CoroutineStart.UNDISPATCHED) {

@@ -453,7 +453,9 @@ class HistoryBehaviorTest {
                     failingGate.completeExceptionally(IllegalStateException("db failure"))
                     gate.set(failingGate)
                     onNodeWithText("Single Flight Entry").performClick()
-                    messages.awaitToast { it.startsWith(localized(DMR.strings.an_internal_error_occurred)) }
+                    waitUntil(timeoutMillis = 5_000) {
+                        messages.toasts.any { it.startsWith(localized(DMR.strings.an_internal_error_occurred)) }
+                    }
                 }
                 navigator!!.size shouldBe 1
 

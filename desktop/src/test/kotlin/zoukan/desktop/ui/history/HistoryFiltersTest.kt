@@ -25,6 +25,7 @@ import tachiyomi.domain.history.interactor.GetHistory
 import tachiyomi.domain.history.model.HistoryWithRelations
 import tachiyomi.domain.history.service.HistoryPreferences
 import zoukan.desktop.testing.Await
+import zoukan.desktop.testkit.TestPreferenceStore
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Collections
@@ -106,7 +107,7 @@ class HistoryFiltersTest {
             removeHistory = mockk(relaxed = true),
             getNextChapters = mockk(relaxed = true),
             getChapter = mockk { coEvery { await(any()) } returns null },
-            preferences = HistoryPreferences(InMemoryPreferenceStore()),
+            preferences = HistoryPreferences(TestPreferenceStore()),
         )
         try {
             Await.until("history groups loaded", 5_000, { model.state.value }) {
