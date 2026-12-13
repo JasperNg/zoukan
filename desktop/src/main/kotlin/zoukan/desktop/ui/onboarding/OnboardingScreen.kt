@@ -73,6 +73,7 @@ import zoukan.i18n.desktop.could_not_open_the_page
 import zoukan.i18n.desktop.lets_set_some_things_up_first
 import zoukan.i18n.desktop.new_to_zoukan_we_recommend_checking
 import zoukan.i18n.desktop.select_a_folder_where_zoukan_will
+import zoukan.i18n.desktop.storage_folder_not_writable
 import java.io.File
 
 /** Komikku's getting started guide, which Android's onboarding links to; it covers Zoukan too. */
@@ -155,7 +156,10 @@ fun OnboardingScreen(
     // Whether the storage folder can be used, checked once per change of the path and off the UI thread
     val storage = remember { Injekt.get<ZoukanStorage>() }
     val storagePath by storage.folderPreference.collectAsState()
-    val storageReady by produceState(false, storagePath) { value = withContext(Dispatchers.IO) { storageFolderReady(storage.root) } }
+    val storageReady by produceState<Boolean?>(null, storagePath) {
+        value = null
+        value = withContext(Dispatchers.IO) { storageFolderReady(storage.root) }
+    }
     val window = LocalWindow.current?.window
     val scope = rememberCoroutineScope()
     var pickingBackup by remember { mutableStateOf(false) }
@@ -170,7 +174,7 @@ fun OnboardingScreen(
             headingText = localized(MR.strings.onboarding_heading),
             subtitleText = localized(DMR.strings.lets_set_some_things_up_first),
             acceptText = if (last) localized(MR.strings.onboarding_action_finish) else localized(MR.strings.nav_zone_next),
-            canAccept = if (steps[step] == OnboardingStep.Storage) storageReady else true,
+            canAccept = if (steps[step] == OnboardingStep.Storage) storageReady == true else true,
             onAcceptClick = { if (last) onComplete() else step++ },
             secondaryButton = {
                 when {
@@ -194,7 +198,7 @@ fun OnboardingScreen(
                 ) { shown ->
                     when (steps[shown]) {
                         OnboardingStep.Theme -> Column(Modifier.padding(vertical = 8.dp)) { ThemeSection() }
-                        OnboardingStep.Storage -> StorageStep()
+                        OnboardingStep.Storage -> StorageStep(storage.root, showNotWritable = storageReady == false)
                         OnboardingStep.Guides -> GuidesStep(
                             onRestoreBackup = {
                                 // The picker's start folder is looked up off the UI thread first
@@ -245,7 +249,7 @@ internal fun storageFolderReady(folder: File): Boolean = runCatching {
 }.getOrDefault(false)
 
 @Composable
-private fun StorageStep() {
+private fun StorageStep(storageRoot: File, showNotWritable: Boolean) {
     Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             localized(DMR.strings.select_a_folder_where_zoukan_will),
@@ -253,6 +257,14 @@ private fun StorageStep() {
             modifier = Modifier.padding(horizontal = 24.dp),
         )
         StorageLocationPreference()
+        if (showNotWritable) {
+            Text(
+                localized(DMR.strings.storage_folder_not_writable, storageRoot.path),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
+        }
     }
 }
 

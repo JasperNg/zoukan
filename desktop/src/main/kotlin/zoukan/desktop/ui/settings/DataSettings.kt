@@ -451,36 +451,59 @@ private fun dataCloudSyncMessage(sync: StorageLocation.CloudSync): String = when
 
 /** Android's "Storage location": the folder for downloads, the local source and automatic backups. */
 @Composable
-internal fun StorageLocationPreference() {
-    val dirs = remember { Injekt.get<ZoukanDirs>() }
-    val controller = remember(dirs) { DataSettingsController(dirs) }
-    val storage = remember { Injekt.get<ZoukanStorage>() }
+internal fun StorageLocationPreference(
+    dirs: ZoukanDirs = remember { Injekt.get() },
+    controller: DataSettingsController = remember(dirs) { DataSettingsController(dirs) },
+    storage: ZoukanStorage = remember { Injekt.get() },
+) {
     val window = LocalWindow.current?.window
     val folder by storage.folderPreference.collectAsState()
     val scope = rememberCoroutineScope()
     // The folder asked for ("" for the data folder) and what is in it, waiting for the user's answer
     var pending by remember { mutableStateOf<Pair<String, StorageLocation.Verdict.Ok>?>(null) }
+    var busy by remember { mutableStateOf(false) }
     SettingRow(
         localized(MR.strings.pref_storage_location),
         // Read again when the setting changes
         remember(folder) { storage.root.path },
+        enabled = !busy,
         onClick = {
-            chooseFolder(window, storage.root)?.let { picked ->
-                scope.launch {
+            if (busy) return@SettingRow
+            busy = true
+            val picked = try {
+                chooseFolder(window, storage.root)
+            } catch (t: Throwable) {
+                busy = false
+                throw t
+            }
+            if (picked == null) {
+                busy = false
+                return@SettingRow
+            }
+            scope.launch {
+                try {
                     // The folder may be on a network drive
                     when (val verdict = controller.checkStorageFolder(picked)) {
                         is StorageLocation.Verdict.Ok -> pending = picked.path to verdict
                         StorageLocation.Verdict.NotWritable -> Toasts.show(localized(DMR.strings.storage_folder_not_writable, picked.path))
                     }
+                } finally {
+                    busy = false
                 }
             }
         },
     ) {
         if (folder.isNotBlank()) {
-            TextButton(onClick = {
+            TextButton(enabled = !busy, onClick = {
+                if (busy) return@TextButton
+                busy = true
                 scope.launch {
-                    val hasDownloads = controller.hasDefaultStorageDownloads()
-                    pending = "" to StorageLocation.Verdict.Ok(hasDownloads)
+                    try {
+                        val hasDownloads = controller.hasDefaultStorageDownloads()
+                        pending = "" to StorageLocation.Verdict.Ok(hasDownloads)
+                    } finally {
+                        busy = false
+                    }
                 }
             }) { Text(localized(MR.strings.action_reset)) }
         }

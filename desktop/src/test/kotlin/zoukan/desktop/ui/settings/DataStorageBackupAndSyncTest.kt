@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -68,6 +69,7 @@ import tachiyomi.i18n.action_save
 import tachiyomi.i18n.cache_delete_error
 import tachiyomi.i18n.library_list
 import tachiyomi.i18n.pref_restore_backup
+import tachiyomi.i18n.pref_storage_location
 import tachiyomi.i18n.title
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
@@ -88,6 +90,7 @@ import zoukan.desktop.storage.ZoukanStorage
 import zoukan.desktop.testing.Await
 import zoukan.desktop.testing.FreshInjekt
 import zoukan.desktop.testing.UserMessages
+import zoukan.desktop.testkit.TestPreferenceStore
 import zoukan.desktop.ui.browse.deleteSourceCategory
 import zoukan.desktop.ui.browse.renameSourceCategory
 import zoukan.desktop.ui.settings.ServerAddress.Verdict
@@ -556,6 +559,55 @@ class DataSettingsActionsTest {
             messages.awaitToast { localized(MR.strings.cache_delete_error) in it }
             Await.until("dataActionBusy clears after failure") { !dataActionBusy.value }
         }
+    }
+
+    @Test
+    fun `StorageLocationPreference guards against concurrent folder checks while busy`() = runDesktopComposeUiTest {
+        val dirs = ZoukanDirs(temp)
+        val store = TestPreferenceStore()
+        val storage = ZoukanStorage(dirs, store)
+        val pickedDir = File(temp, "picked-storage").apply { mkdirs() }
+        val gate = CountDownLatch(1)
+        val checks = AtomicInteger()
+        val picks = AtomicInteger()
+
+        SystemEffects.current = object : SystemEffects by SystemEffects.Native {
+            override fun pickFolder(window: java.awt.Window?, title: String, start: File): File? {
+                picks.incrementAndGet()
+                return pickedDir
+            }
+        }
+        val controller = DataSettingsController(
+            dirs = dirs,
+            checkStorageAction = { dir ->
+                checks.incrementAndGet()
+                gate.await(5, TimeUnit.SECONDS)
+                StorageLocation.check(dir)
+            },
+            ioDispatcher = Dispatchers.IO,
+        )
+
+        setContent { StorageLocationPreference(dirs = dirs, controller = controller, storage = storage) }
+        waitForIdle()
+
+        val click = onNodeWithText(localized(MR.strings.pref_storage_location))
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        try {
+            runOnUiThread {
+                click()
+                click()
+            }
+            Await.until("storage check started") { checks.get() >= 1 }
+            waitForIdle()
+            onNodeWithText(localized(MR.strings.pref_storage_location)).assertIsNotEnabled()
+        } finally {
+            gate.countDown()
+        }
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodesWithText(localized(DMR.strings.storage_change_warning, storage.root.path)).fetchSemanticsNodes().isNotEmpty()
+        }
+        picks.get() shouldBe 1
+        checks.get() shouldBe 1
     }
 }
 

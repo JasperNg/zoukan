@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.RegisterExtension
 import org.junit.jupiter.api.io.TempDir
 import tachiyomi.core.common.preference.PreferenceStore
+import tachiyomi.domain.manga.interactor.GetCustomMangaInfo
 import tachiyomi.domain.manga.interactor.GetFavorites
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
@@ -46,6 +47,7 @@ import zoukan.desktop.testing.FreshInjekt
 import zoukan.desktop.testkit.TestPreferenceStore
 import zoukan.desktop.ui.e2eEffectContext
 import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.storage_folder_not_writable
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -84,6 +86,7 @@ class OnboardingBehaviorTest {
         Injekt.addSingleton(uiPrefs)
         Injekt.addSingleton(dirs)
         Injekt.addSingleton(storage)
+        Injekt.addSingleton(mockk<GetCustomMangaInfo>(relaxed = true))
     }
 
     @AfterEach
@@ -117,20 +120,22 @@ class OnboardingBehaviorTest {
             waitForIdle()
             uiPrefs.themeMode().get() shouldBe ThemeMode.DARK
 
-            // Storage step: unwritable disables Next
+            // Storage step: unwritable disables Next and shows error message
             storage.folderPreference.set(unwritable.path)
             onAllNodes(next).onFirst().performClick()
             waitForIdle()
             onNodeWithText(localized(MR.strings.pref_storage_location)).assertExists()
+            onNodeWithText(localized(DMR.strings.storage_folder_not_writable, unwritable.path)).assertExists()
             onAllNodes(next).onFirst().assertIsNotEnabled()
 
-            // Valid folder enables Next without creating the folder yet
+            // Valid folder enables Next and hides error without creating the folder yet
             storage.folderPreference.set(chosen.path)
             onAllNodes(back).onFirst().performClick()
             waitForIdle()
             onAllNodes(next).onFirst().performClick()
             waitForIdle()
             onAllNodes(next).onFirst().assertIsEnabled()
+            onNodeWithText(localized(DMR.strings.storage_folder_not_writable, chosen.path)).assertDoesNotExist()
             chosen.exists() shouldBe false
 
             // Guides step -> Finish completes onboarding

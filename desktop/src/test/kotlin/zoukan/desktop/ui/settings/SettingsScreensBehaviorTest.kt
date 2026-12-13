@@ -6,7 +6,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -34,6 +39,7 @@ import exh.favorites.FavoritesSyncHelper
 import exh.favorites.FavoritesSyncStatus
 import exh.pref.DelegateSourcePreferences
 import exh.source.ExhPreferences
+import io.kotest.matchers.floats.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -61,6 +67,7 @@ import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.data.AndroidDatabaseHandler
 import tachiyomi.data.Database
 import tachiyomi.data.DatabaseHandler
+import tachiyomi.data.GetSourceIdsWithNonLibraryManga
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.library.model.GroupLibraryMode
@@ -126,6 +133,7 @@ import zoukan.desktop.ui.LocalShortcuts
 import zoukan.desktop.ui.ShortcutController
 import zoukan.desktop.ui.Shortcuts
 import zoukan.desktop.ui.common.LazyColumn
+import zoukan.desktop.ui.common.Spacing
 import zoukan.desktop.ui.onboarding.Onboarding
 import zoukan.desktop.ui.reader.ReaderNavigation
 import zoukan.desktop.ui.whatsnew.WhatsNewScreen
@@ -229,6 +237,66 @@ class SettingsScreensBehaviorTest {
 
             val picked = uiPrefs.colorTheme().get()
             listOf(16, 8, 0).all { shift -> abs((picked shr shift and 0xFF) - (0x3E9CBF shr shift and 0xFF)) <= 1 } shouldBe true
+        }
+    }
+
+    @Test
+    fun `appearance custom color hex field preserves typed input without clobbering and validates with isError`() {
+        uiPrefs.appTheme().set(AppTheme.CUSTOM)
+        runDesktopComposeUiTest(width = 600, height = 400) {
+            setContent { ThemeSection() }
+            onNodeWithText(localized(DMR.strings.custom_color)).performClick()
+            waitForIdle()
+
+            val hexField = hasSetTextAction()
+            // Partial / invalid hex keeps user input intact, marks error, and disables Confirm
+            onNode(hexField).performTextReplacement("12")
+            waitForIdle()
+            onNode(hexField).assert(hasText("12"))
+            onNode(hexField).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+            onNodeWithText(localized(KMR.strings.action_confirm_color)).assertIsNotEnabled()
+
+            onNode(hexField).performTextReplacement("GGGGGG")
+            waitForIdle()
+            onNode(hexField).assert(hasText("GGGGGG"))
+            onNode(hexField).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+            onNodeWithText(localized(KMR.strings.action_confirm_color)).assertIsNotEnabled()
+
+            onNode(hexField).performTextReplacement("-12345")
+            waitForIdle()
+            onNode(hexField).assert(hasText("-12345"))
+            onNode(hexField).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+            onNodeWithText(localized(KMR.strings.action_confirm_color)).assertIsNotEnabled()
+
+            // Valid 6-digit hex stays exact (not overwritten by HSB rounding) and saves exact RGB
+            onNode(hexField).performTextReplacement("123456")
+            waitForIdle()
+            onNode(hexField).assert(hasText("123456"))
+            onNode(hexField).assert(!SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+            onNodeWithText(localized(KMR.strings.action_confirm_color)).assertIsEnabled()
+            onNodeWithText(localized(KMR.strings.action_confirm_color)).performClick()
+            waitForIdle()
+
+            (uiPrefs.colorTheme().get() and 0xFFFFFF) shouldBe 0x123456
+        }
+    }
+
+    @Test
+    fun `ClearDatabaseScreen constrains list width to SettingsPageMaxWidth on wide windows`() {
+        Injekt.addSingleton(
+            mockk<DatabaseHandler>(relaxed = true) {
+                every { subscribeToList<GetSourceIdsWithNonLibraryManga>(any()) } returns
+                    MutableStateFlow(listOf(GetSourceIdsWithNonLibraryManga(1L, 3L)))
+            },
+        )
+        runDesktopComposeUiTest(width = 1400, height = 800) {
+            setContent { Navigator(ClearDatabaseScreen) }
+            waitUntil(timeoutMillis = 5_000) {
+                onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty()
+            }
+            val listBounds = onNode(hasScrollAction()).fetchSemanticsNode().boundsInRoot
+            val maxPx = with(density) { Spacing.SettingsPageMaxWidth.toPx() }
+            listBounds.width shouldBeLessThanOrEqual maxPx + 1f
         }
     }
 

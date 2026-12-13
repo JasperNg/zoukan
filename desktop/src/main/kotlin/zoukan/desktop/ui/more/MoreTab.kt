@@ -3,6 +3,7 @@ package zoukan.desktop.ui.more
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Label
@@ -76,6 +78,7 @@ import zoukan.desktop.tray.AppIcon
 import zoukan.desktop.ui.category.CategoryScreen
 import zoukan.desktop.ui.common.LazyColumn
 import zoukan.desktop.ui.common.RowSwitch
+import zoukan.desktop.ui.common.Spacing
 import zoukan.desktop.ui.common.checkRow
 import zoukan.desktop.ui.common.collectAsState
 import zoukan.desktop.ui.downloads.DownloadsScreen
@@ -112,62 +115,64 @@ fun MoreTab() {
     val queue by downloads.queue.collectAsState()
     val running by downloads.running.collectAsState()
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { LogoHeader() }
-        item {
-            MoreSwitch(
-                icon = Icons.Outlined.CloudOff,
-                title = localized(MR.strings.label_downloaded_only),
-                subtitle = localized(MR.strings.downloaded_only_summary),
-                checked = downloadedOnly,
-                onCheckedChange = { preferences.downloadedOnly().set(it) },
-            )
-        }
-        item {
-            MoreSwitch(
-                icon = Icons.Outlined.VisibilityOff,
-                title = localized(MR.strings.pref_incognito_mode),
-                subtitle = localized(MR.strings.pref_incognito_mode_summary),
-                checked = incognitoMode,
-                onCheckedChange = { incognito.mode().set(it) },
-            )
-        }
-        item { HorizontalDivider() }
-        // Updates and History, when they are hidden from the rail, as SY's More tab
-        if (!showUpdates) {
-            item { MoreRow(Icons.Outlined.NewReleases, localized(MR.strings.label_recent_updates)) { navigator.push(UpdatesScreen) } }
-        }
-        if (!showHistory) {
-            item { MoreRow(Icons.Outlined.History, localized(MR.strings.history)) { navigator.push(HistoryScreen) } }
-        }
-        item {
-            val subtitle = when {
-                queue.isEmpty() -> null
-                running -> localized(DMR.strings.remaining, queue.size)
-                else -> localized(DMR.strings.paused_remaining, queue.size)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(Modifier.widthIn(max = Spacing.SettingsPageMaxWidth).fillMaxSize()) {
+            item { LogoHeader() }
+            item {
+                MoreSwitch(
+                    icon = Icons.Outlined.CloudOff,
+                    title = localized(MR.strings.label_downloaded_only),
+                    subtitle = localized(MR.strings.downloaded_only_summary),
+                    checked = downloadedOnly,
+                    onCheckedChange = { preferences.downloadedOnly().set(it) },
+                )
             }
-            MoreRow(Icons.Outlined.GetApp, localized(MR.strings.label_download_queue), subtitle) { navigator.push(DownloadsScreen) }
-        }
-        item { MoreRow(Icons.AutoMirrored.Outlined.Label, localized(MR.strings.categories)) { navigator.push(CategoryScreen) } }
-        item { MoreRow(Icons.Outlined.QueryStats, localized(MR.strings.label_stats)) { navigator.push(StatsScreen) } }
-        item { MoreRow(Icons.Outlined.ErrorOutline, localized(KMR.strings.option_label_library_update_errors)) { navigator.push(UpdateErrorsScreen) } }
-        item {
-            MoreRow(Icons.Outlined.Storage, localized(MR.strings.label_data_storage)) {
-                openSettingsCategory(SettingsCategory.Data)
-                navigator.push(SettingsScreen)
+            item {
+                MoreSwitch(
+                    icon = Icons.Outlined.VisibilityOff,
+                    title = localized(MR.strings.pref_incognito_mode),
+                    subtitle = localized(MR.strings.pref_incognito_mode_summary),
+                    checked = incognitoMode,
+                    onCheckedChange = { incognito.mode().set(it) },
+                )
             }
-        }
-        item { HorizontalDivider() }
-        item { MoreRow(Icons.Outlined.Settings, localized(MR.strings.action_settings)) { navigator.push(SettingsScreen) } }
-        item {
-            MoreRow(Icons.Outlined.Info, localized(MR.strings.pref_category_about)) {
-                openSettingsCategory(SettingsCategory.About)
-                navigator.push(SettingsScreen)
+            item { HorizontalDivider() }
+            // Updates and History, when they are hidden from the rail, as SY's More tab
+            if (!showUpdates) {
+                item { MoreRow(Icons.Outlined.NewReleases, localized(MR.strings.label_recent_updates)) { navigator.push(UpdatesScreen) } }
             }
-        }
-        item {
-            MoreRow(Icons.AutoMirrored.Outlined.HelpOutline, localized(MR.strings.label_help)) {
-                runCatching { ExternalLinks.browse(Constants.URL_HELP) }.onFailure { Toasts.error(localized(DMR.strings.could_not_open_the_page), it) }
+            if (!showHistory) {
+                item { MoreRow(Icons.Outlined.History, localized(MR.strings.history)) { navigator.push(HistoryScreen) } }
+            }
+            item {
+                val subtitle = when {
+                    queue.isEmpty() -> null
+                    running -> localized(DMR.strings.remaining, queue.size)
+                    else -> localized(DMR.strings.paused_remaining, queue.size)
+                }
+                MoreRow(Icons.Outlined.GetApp, localized(MR.strings.label_download_queue), subtitle) { navigator.push(DownloadsScreen) }
+            }
+            item { MoreRow(Icons.AutoMirrored.Outlined.Label, localized(MR.strings.categories)) { navigator.push(CategoryScreen) } }
+            item { MoreRow(Icons.Outlined.QueryStats, localized(MR.strings.label_stats)) { navigator.push(StatsScreen) } }
+            item { MoreRow(Icons.Outlined.ErrorOutline, localized(KMR.strings.option_label_library_update_errors)) { navigator.push(UpdateErrorsScreen) } }
+            item {
+                MoreRow(Icons.Outlined.Storage, localized(MR.strings.label_data_storage)) {
+                    openSettingsCategory(SettingsCategory.Data)
+                    navigator.push(SettingsScreen)
+                }
+            }
+            item { HorizontalDivider() }
+            item { MoreRow(Icons.Outlined.Settings, localized(MR.strings.action_settings)) { navigator.push(SettingsScreen) } }
+            item {
+                MoreRow(Icons.Outlined.Info, localized(MR.strings.pref_category_about)) {
+                    openSettingsCategory(SettingsCategory.About)
+                    navigator.push(SettingsScreen)
+                }
+            }
+            item {
+                MoreRow(Icons.AutoMirrored.Outlined.HelpOutline, localized(MR.strings.label_help)) {
+                    runCatching { ExternalLinks.browse(Constants.URL_HELP) }.onFailure { Toasts.error(localized(DMR.strings.could_not_open_the_page), it) }
+                }
             }
         }
     }

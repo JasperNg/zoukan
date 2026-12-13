@@ -344,6 +344,11 @@ private fun ThemePreview(
 /** A color picker for the custom theme: hue, saturation and value sliders, a hex field and presets. */
 @Composable
 private fun ColorPickerDialog(initial: Color, onDismiss: () -> Unit, onPick: (Color) -> Unit) {
+    fun formatHex(c: Color): String = "%06X".format(c.toArgb() and 0xFFFFFF)
+
+    fun parseHexRgb(value: String): Int? =
+        value.takeIf { it.length == 6 && it.all { c -> c in '0'..'9' || c in 'A'..'F' } }?.toIntOrNull(16)
+
     val hsv = remember {
         FloatArray(3).also { java.awt.Color.RGBtoHSB((initial.red * 255).toInt(), (initial.green * 255).toInt(), (initial.blue * 255).toInt(), it) }
     }
@@ -351,9 +356,13 @@ private fun ColorPickerDialog(initial: Color, onDismiss: () -> Unit, onPick: (Co
     var saturation by remember { mutableFloatStateOf(hsv[1]) }
     var value by remember { mutableFloatStateOf(hsv[2]) }
     val color = Color(java.awt.Color.HSBtoRGB(hue, saturation, value) or (0xFF shl 24))
-    var hex by remember(color) { mutableStateOf("%06X".format(color.toArgb() and 0xFFFFFF)) }
+    var hex by remember { mutableStateOf(formatHex(initial)) }
+    var hexSource by remember { mutableStateOf(false) }
+    val parsedHex = parseHexRgb(hex)
+    val hexValid = parsedHex != null
+    val activeColor = if (hexSource && parsedHex != null) Color(parsedHex or (0xFF shl 24)) else color
 
-    fun setColor(c: Color) {
+    fun updateHsvFromColor(c: Color) {
         val out = FloatArray(3)
         java.awt.Color.RGBtoHSB((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt(), out)
         hue = out[0]
@@ -361,26 +370,45 @@ private fun ColorPickerDialog(initial: Color, onDismiss: () -> Unit, onPick: (Co
         value = out[2]
     }
 
+    fun updateFromSliders(newHue: Float = hue, newSaturation: Float = saturation, newValue: Float = value) {
+        hue = newHue
+        saturation = newSaturation
+        value = newValue
+        hexSource = false
+        hex = formatHex(Color(java.awt.Color.HSBtoRGB(newHue, newSaturation, newValue) or (0xFF shl 24)))
+    }
+
+    fun pickPreset(c: Color) {
+        updateHsvFromColor(c)
+        hexSource = false
+        hex = formatHex(c)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(localized(DMR.strings.custom_color)) },
         text = {
-            Column(Modifier.width(360.dp)) {
-                Box(Modifier.fillMaxWidth().height(56.dp).clip(Corners.Large).background(color))
+            Column(Modifier.width(360.dp).verticalScrollWithBar()) {
+                Box(Modifier.fillMaxWidth().height(56.dp).clip(Corners.Large).background(activeColor))
                 Spacer(Modifier.height(12.dp))
                 Text(localized(DMR.strings.hue), style = MaterialTheme.typography.labelMedium)
-                Slider(hue, { hue = it }, Modifier.semantics { contentDescription = localized(DMR.strings.hue) }, valueRange = 0f..1f)
+                Slider(hue, { updateFromSliders(newHue = it) }, Modifier.semantics { contentDescription = localized(DMR.strings.hue) }, valueRange = 0f..1f)
                 Text(localized(DMR.strings.saturation), style = MaterialTheme.typography.labelMedium)
-                Slider(saturation, { saturation = it }, Modifier.semantics { contentDescription = localized(DMR.strings.saturation) }, valueRange = 0f..1f)
+                Slider(saturation, { updateFromSliders(newSaturation = it) }, Modifier.semantics { contentDescription = localized(DMR.strings.saturation) }, valueRange = 0f..1f)
                 Text(localized(DMR.strings.brightness), style = MaterialTheme.typography.labelMedium)
-                Slider(value, { value = it }, Modifier.semantics { contentDescription = localized(DMR.strings.brightness) }, valueRange = 0f..1f)
+                Slider(value, { updateFromSliders(newValue = it) }, Modifier.semantics { contentDescription = localized(DMR.strings.brightness) }, valueRange = 0f..1f)
                 OutlinedTextField(
                     hex,
                     { text ->
-                        hex = text.removePrefix("#").take(6).uppercase()
-                        hex.toIntOrNull(16)?.takeIf { hex.length == 6 }?.let { setColor(Color(it or (0xFF shl 24))) }
+                        val cleaned = text.removePrefix("#").take(6).uppercase()
+                        hex = cleaned
+                        parseHexRgb(cleaned)?.let { rgb ->
+                            hexSource = true
+                            updateHsvFromColor(Color(rgb or (0xFF shl 24)))
+                        }
                     },
                     singleLine = true,
+                    isError = !hexValid,
                     label = { Text(localized(DMR.strings.hex)) },
                     prefix = { Text("#") },
                 )
@@ -396,7 +424,7 @@ private fun ColorPickerDialog(initial: Color, onDismiss: () -> Unit, onPick: (Co
                             colors.forEach { preset ->
                                 Box(
                                     Modifier.size(32.dp).clip(Corners.Small).background(Color(preset))
-                                        .clickable(role = Role.Button) { setColor(Color(preset)) }
+                                        .clickable(role = Role.Button) { pickPreset(Color(preset)) }
                                         .semantics { contentDescription = "#%06X".format(preset and 0xFFFFFF) }
                                         .testTag("theme-palette-%08X".format(preset)),
                                 )
@@ -406,7 +434,7 @@ private fun ColorPickerDialog(initial: Color, onDismiss: () -> Unit, onPick: (Co
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onPick(color) }) { Text(localized(KMR.strings.action_confirm_color)) } },
+        confirmButton = { TextButton(enabled = hexValid, onClick = { onPick(activeColor) }) { Text(localized(KMR.strings.action_confirm_color)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) } },
     )
 }

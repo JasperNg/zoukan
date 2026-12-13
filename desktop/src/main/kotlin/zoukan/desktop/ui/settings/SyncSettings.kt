@@ -65,6 +65,7 @@ import zoukan.desktop.app.AppScope
 import zoukan.desktop.compat.localized
 import zoukan.desktop.ui.common.ConfirmDestructiveDialog
 import zoukan.desktop.ui.common.collectAsState
+import zoukan.desktop.ui.common.verticalScrollWithBar
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.automatic_sync
 import zoukan.i18n.desktop.custom_details
@@ -366,7 +367,7 @@ private fun WhatDialog(preferences: SyncPreferences, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text(localized(DMR.strings.what_to_sync)) },
         text = {
-            Column {
+            Column(Modifier.verticalScrollWithBar()) {
                 CheckRow(localized(MR.strings.manga), s.libraryEntries) { s = s.copy(libraryEntries = it) }
                 CheckRow(localized(MR.strings.categories), s.categories) { s = s.copy(categories = it) }
                 CheckRow(localized(MR.strings.chapters), s.chapters) { s = s.copy(chapters = it) }
