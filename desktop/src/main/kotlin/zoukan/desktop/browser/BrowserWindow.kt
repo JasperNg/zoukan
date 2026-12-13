@@ -22,7 +22,13 @@ import org.cef.handler.CefResourceRequestHandlerAdapter
 import org.cef.misc.BoolRef
 import org.cef.network.CefRequest
 import tachiyomi.core.common.util.system.logcat
+import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_close
+import tachiyomi.i18n.action_webview_back
+import tachiyomi.i18n.action_webview_forward
+import tachiyomi.i18n.action_webview_refresh
+import tachiyomi.i18n.sy.SYMR
+import tachiyomi.i18n.sy.action_stop
 import uy.kohesive.injekt.api.get
 import xyz.nulldev.androidcompat.webkit.CefCookieSync
 import xyz.nulldev.androidcompat.webkit.CefDownloadBlocker
@@ -30,27 +36,39 @@ import xyz.nulldev.androidcompat.webkit.JsDialogLimiter
 import xyz.nulldev.androidcompat.webkit.KcefNavigationPolicy
 import xyz.nulldev.androidcompat.webkit.NativeCallback
 import xyz.nulldev.androidcompat.webkit.evaluateJavaScriptDecoded
+import zoukan.desktop.Platform
 import zoukan.desktop.browser.blocking.BlockPolicy
 import zoukan.desktop.browser.blocking.ContentBlocker
 import zoukan.desktop.compat.localized
 import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.done
 import zoukan.i18n.desktop.open_popup
 import zoukan.i18n.desktop.popup_blocked_from
+import zoukan.i18n.desktop.sign_in_or_pass_the_sites
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.GraphicsEnvironment
+import java.awt.Toolkit
+import java.awt.event.ActionEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.AbstractAction
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.JProgressBar
+import javax.swing.JRootPane
 import javax.swing.JTextField
+import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 import javax.swing.WindowConstants
 
@@ -150,11 +168,22 @@ class BrowserWindow(
             // Chromium starts in the first createClient(), so its cookie store exists only now
             // Only the start site's, outside a sign-in (see BrowserCookieScope)
             CefCookieSync.copyToCef(cookieScope?.let { scope -> scope::copiesToChromium })
-            val address = JTextField(startUrl)
+            val controls = BrowserToolbar(
+                startUrl = startUrl,
+                onBack = { browser?.goBack() },
+                onForward = { browser?.goForward() },
+                onReload = { browser?.reload() },
+                onStop = { browser?.stopLoad() },
+                onClose = { close() },
+                onNavigate = { url ->
+                    cookieScope?.userOpened(url)
+                    browser?.loadURL(url)
+                },
+            )
             client.addDisplayHandler(object : CefDisplayHandlerAdapter() {
                 // Callbacks from Chromium's native code: none throws back there (NativeCallback)
                 override fun onAddressChange(browser: CefBrowser, frame: CefFrame, url: String) = NativeCallback.guard(Unit, "The address change") {
-                    if (frame.isMain) SwingUtilities.invokeLater { address.text = url }
+                    if (frame.isMain) SwingUtilities.invokeLater { controls.address.text = url }
                 }
 
                 override fun onTitleChange(browser: CefBrowser, title: String?) = NativeCallback.guard(Unit, "The title change") {
@@ -162,6 +191,15 @@ class BrowserWindow(
                 }
             })
             client.addLoadHandler(object : CefLoadHandlerAdapter() {
+                override fun onLoadingStateChange(
+                    browser: CefBrowser,
+                    isLoading: Boolean,
+                    canGoBack: Boolean,
+                    canGoForward: Boolean,
+                ) = NativeCallback.guard(Unit, "The loading state change") {
+                    SwingUtilities.invokeLater { controls.updateLoadingState(isLoading, canGoBack, canGoForward) }
+                }
+
                 override fun onLoadEnd(browser: CefBrowser, frame: CefFrame, httpStatusCode: Int) = NativeCallback.guard(Unit, "The end of a page load") {
                     if (frame.isMain) copyCookiesFrom(frame.url)
                 }
@@ -212,30 +250,8 @@ class BrowserWindow(
             })
             val browser = client.createBrowser("about:blank", false, false).also { browser = it }
 
-            val back = JButton("Back").apply { addActionListener { browser.goBack() } }
-            val forward = JButton("Forward").apply { addActionListener { browser.goForward() } }
-            val reload = JButton("Reload").apply { addActionListener { browser.reload() } }
-            val done = JButton("Done").apply { addActionListener { close() } }
-            address.addActionListener {
-                val typed = address.text.trim()
-                cookieScope?.userOpened(typed)
-                browser.loadURL(typed)
-            }
-
-            val toolbar = JPanel(BorderLayout()).apply {
-                add(
-                    JPanel().apply {
-                        add(back)
-                        add(forward)
-                        add(reload)
-                    },
-                    BorderLayout.WEST,
-                )
-                add(address, BorderLayout.CENTER)
-                add(JPanel().apply { add(done) }, BorderLayout.EAST)
-            }
             val top = JPanel(BorderLayout()).apply {
-                add(toolbar, BorderLayout.NORTH)
+                add(controls.panel, BorderLayout.NORTH)
                 message?.let { add(JLabel("  $it"), BorderLayout.CENTER) }
                 add(popupBar.panel, BorderLayout.SOUTH)
             }
@@ -252,6 +268,17 @@ class BrowserWindow(
                 addWindowListener(object : WindowAdapter() {
                     override fun windowClosed(e: WindowEvent) = cleanUp()
                 })
+                installShortcuts(
+                    rootPane = rootPane,
+                    onFocusAddress = {
+                        controls.address.requestFocusInWindow()
+                        controls.address.selectAll()
+                    },
+                    onReload = { browser.reload() },
+                    onBack = { if (controls.back.isEnabled) browser.goBack() },
+                    onForward = { if (controls.forward.isEnabled) browser.goForward() },
+                    onClose = { close() },
+                )
                 // Settings > Security and privacy > Secure screen, as the main window
                 zoukan.desktop.security.SecureScreen.attach(this)
                 // Not over a locked app: it shows once the app is unlocked
@@ -575,11 +602,121 @@ class BrowserWindow(
             if (timeoutMs <= 0) return false
             val window = BrowserWindow(
                 url,
-                message = "This site wants to check you are human. Solve the check; the window closes by itself.",
+                message = localized(DMR.strings.sign_in_or_pass_the_sites),
                 purpose = Purpose.CHALLENGE,
             )
             return window.open() && window.await(timeoutMs, isSolved)
         }
+
+        internal fun normalizeAddress(input: String): String? {
+            val trimmed = input.trim()
+            if (trimmed.isEmpty()) return null
+            return if (!trimmed.contains("://") && trimmed.none(Char::isWhitespace)) {
+                "https://$trimmed"
+            } else {
+                trimmed
+            }
+        }
+
+        internal fun defaultMenuShortcutMask(): Int =
+            if (GraphicsEnvironment.isHeadless()) {
+                if (Platform.current == Platform.MACOS) InputEvent.META_DOWN_MASK else InputEvent.CTRL_DOWN_MASK
+            } else {
+                Toolkit.getDefaultToolkit().menuShortcutKeyMaskEx
+            }
+
+        internal fun installShortcuts(
+            rootPane: JRootPane,
+            menuMask: Int = defaultMenuShortcutMask(),
+            onFocusAddress: () -> Unit,
+            onReload: () -> Unit,
+            onBack: () -> Unit,
+            onForward: () -> Unit,
+            onClose: () -> Unit,
+        ) {
+            fun bind(keyStroke: KeyStroke, name: String, action: () -> Unit) {
+                rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(keyStroke, name)
+                rootPane.actionMap.put(
+                    name,
+                    object : AbstractAction() {
+                        override fun actionPerformed(e: ActionEvent?) = action()
+                    },
+                )
+            }
+            bind(KeyStroke.getKeyStroke(KeyEvent.VK_L, menuMask), "focusAddress", onFocusAddress)
+            bind(KeyStroke.getKeyStroke(KeyEvent.VK_R, menuMask), "reload", onReload)
+            bind(KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0), "reload", onReload)
+            bind(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, InputEvent.ALT_DOWN_MASK), "back", onBack)
+            bind(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, InputEvent.ALT_DOWN_MASK), "forward", onForward)
+            bind(KeyStroke.getKeyStroke(KeyEvent.VK_W, menuMask), "close", onClose)
+            bind(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "close", onClose)
+        }
+    }
+}
+
+/**
+ * Toolbar controls and loading indicator for [BrowserWindow]. Kept free of Chromium types so tests
+ * can verify state transitions, URL normalization and localization without JCEF.
+ */
+internal class BrowserToolbar(
+    startUrl: String,
+    private val onBack: () -> Unit,
+    private val onForward: () -> Unit,
+    private val onReload: () -> Unit,
+    private val onStop: () -> Unit,
+    private val onClose: () -> Unit,
+    private val onNavigate: (String) -> Unit,
+) {
+    private var loading = false
+    val address = JTextField(startUrl).apply {
+        addActionListener {
+            BrowserWindow.normalizeAddress(text)?.let(onNavigate)
+        }
+    }
+    val back = JButton(localized(MR.strings.action_webview_back)).apply {
+        isEnabled = false
+        addActionListener { onBack() }
+    }
+    val forward = JButton(localized(MR.strings.action_webview_forward)).apply {
+        isEnabled = false
+        addActionListener { onForward() }
+    }
+    val reload = JButton(localized(MR.strings.action_webview_refresh)).apply {
+        addActionListener { if (loading) onStop() else onReload() }
+    }
+    val done = JButton(localized(DMR.strings.done)).apply {
+        addActionListener { onClose() }
+    }
+    val progress = JProgressBar().apply {
+        isIndeterminate = true
+        isVisible = false
+        preferredSize = Dimension(0, 3)
+    }
+
+    val panel: JPanel = JPanel(BorderLayout()).apply {
+        val bar = JPanel(BorderLayout()).apply {
+            add(
+                JPanel().apply {
+                    add(back)
+                    add(forward)
+                    add(reload)
+                },
+                BorderLayout.WEST,
+            )
+            add(address, BorderLayout.CENTER)
+            add(JPanel().apply { add(done) }, BorderLayout.EAST)
+        }
+        add(bar, BorderLayout.CENTER)
+        add(progress, BorderLayout.SOUTH)
+    }
+
+    fun updateLoadingState(isLoading: Boolean, canGoBack: Boolean, canGoForward: Boolean) {
+        loading = isLoading
+        back.isEnabled = canGoBack
+        forward.isEnabled = canGoForward
+        reload.text = localized(if (isLoading) SYMR.strings.action_stop else MR.strings.action_webview_refresh)
+        progress.isVisible = isLoading
+        progress.parent?.revalidate()
     }
 }
 

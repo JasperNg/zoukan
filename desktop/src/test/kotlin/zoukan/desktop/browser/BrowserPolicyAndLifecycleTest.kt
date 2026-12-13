@@ -7,12 +7,26 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import tachiyomi.i18n.MR
+import tachiyomi.i18n.action_webview_back
+import tachiyomi.i18n.action_webview_forward
+import tachiyomi.i18n.action_webview_refresh
+import tachiyomi.i18n.sy.SYMR
+import tachiyomi.i18n.sy.action_stop
 import xyz.nulldev.androidcompat.webkit.CookieVisitEnd
 import xyz.nulldev.androidcompat.webkit.JsDialogLimiter
 import xyz.nulldev.androidcompat.webkit.KcefCancelledNavigation
 import xyz.nulldev.androidcompat.webkit.KcefNavigationPolicy
 import xyz.nulldev.androidcompat.webkit.KcefWebViewProvider.CallChunkAssembler
+import zoukan.desktop.compat.localized
 import zoukan.desktop.testing.Await
+import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.done
+import zoukan.i18n.desktop.sign_in_or_pass_the_sites
+import java.awt.BorderLayout
+import java.awt.event.ActionEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -21,6 +35,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import javax.swing.JComponent
+import javax.swing.JRootPane
+import javax.swing.KeyStroke
+import javax.swing.SwingUtilities
 
 /**
  * Lifecycle, pop-up policy, lock visibility, and quit disposal for built-in browser windows
@@ -704,5 +722,149 @@ class BrowserChallengeAndClearanceTest {
         // Injekt has nothing registered here: reaching it would log a WARN with a stack trace (it
         // never throws), so this checks only that the call returns quietly
         recordClearanceUserAgent("about:blank", null)
+    }
+}
+
+/** Address normalization, localized toolbar state transitions, and keyboard shortcuts for [BrowserWindow]. */
+class BrowserToolbarAndShortcutsTest {
+
+    @Test
+    fun `bare hostnames get https before navigation and empty inputs are ignored`() {
+        BrowserWindow.normalizeAddress("example.org") shouldBe "https://example.org"
+        BrowserWindow.normalizeAddress("  localhost:8080/manga?p=1  ") shouldBe "https://localhost:8080/manga?p=1"
+        BrowserWindow.normalizeAddress("http://example.org") shouldBe "http://example.org"
+        BrowserWindow.normalizeAddress("https://example.org/a") shouldBe "https://example.org/a"
+        BrowserWindow.normalizeAddress("file:///etc/hosts") shouldBe "file:///etc/hosts"
+        BrowserWindow.normalizeAddress("hello world") shouldBe "hello world"
+        BrowserWindow.normalizeAddress("") shouldBe null
+        BrowserWindow.normalizeAddress("   ") shouldBe null
+    }
+
+    @Test
+    fun `typing a bare hostname in the address bar normalizes it and trusts its site in cookieScope`() {
+        val navigated = mutableListOf<String>()
+        val scope = BrowserCookieScope("https://start.example/")
+        SwingUtilities.invokeAndWait {
+            val toolbar = BrowserToolbar(
+                startUrl = "https://start.example/",
+                onBack = {},
+                onForward = {},
+                onReload = {},
+                onStop = {},
+                onClose = {},
+                onNavigate = { url ->
+                    scope.userOpened(url)
+                    navigated += url
+                },
+            )
+            toolbar.address.text = "  other.example/login  "
+            toolbar.address.postActionEvent()
+
+            toolbar.address.text = "   "
+            toolbar.address.postActionEvent()
+        }
+
+        navigated shouldBe listOf("https://other.example/login")
+        scope.copiesFromChromium("https://other.example/home") shouldBe true
+    }
+
+    @Test
+    fun `toolbar buttons and challenge banner are localized and loading state updates controls`() {
+        var backs = 0
+        var forwards = 0
+        var reloads = 0
+        var stops = 0
+        var closes = 0
+        SwingUtilities.invokeAndWait {
+            val toolbar = BrowserToolbar(
+                startUrl = "https://example.org/",
+                onBack = { backs++ },
+                onForward = { forwards++ },
+                onReload = { reloads++ },
+                onStop = { stops++ },
+                onClose = { closes++ },
+                onNavigate = {},
+            )
+
+            toolbar.back.text shouldBe localized(MR.strings.action_webview_back)
+            toolbar.forward.text shouldBe localized(MR.strings.action_webview_forward)
+            toolbar.reload.text shouldBe localized(MR.strings.action_webview_refresh)
+            toolbar.done.text shouldBe localized(DMR.strings.done)
+            toolbar.back.isEnabled shouldBe false
+            toolbar.forward.isEnabled shouldBe false
+            toolbar.progress.isIndeterminate shouldBe true
+            toolbar.progress.isVisible shouldBe false
+            (toolbar.panel.layout as BorderLayout).getLayoutComponent(BorderLayout.SOUTH) shouldBe toolbar.progress
+
+            toolbar.updateLoadingState(isLoading = true, canGoBack = true, canGoForward = false)
+            toolbar.back.isEnabled shouldBe true
+            toolbar.forward.isEnabled shouldBe false
+            toolbar.reload.text shouldBe localized(SYMR.strings.action_stop)
+            toolbar.progress.isVisible shouldBe true
+            toolbar.reload.doClick()
+            stops shouldBe 1
+            reloads shouldBe 0
+
+            toolbar.updateLoadingState(isLoading = false, canGoBack = true, canGoForward = true)
+            toolbar.back.isEnabled shouldBe true
+            toolbar.forward.isEnabled shouldBe true
+            toolbar.reload.text shouldBe localized(MR.strings.action_webview_refresh)
+            toolbar.progress.isVisible shouldBe false
+            toolbar.reload.doClick()
+            stops shouldBe 1
+            reloads shouldBe 1
+
+            toolbar.back.doClick()
+            toolbar.forward.doClick()
+            toolbar.done.doClick()
+        }
+
+        backs shouldBe 1
+        forwards shouldBe 1
+        closes shouldBe 1
+        localized(DMR.strings.sign_in_or_pass_the_sites).isNotBlank() shouldBe true
+    }
+
+    @Test
+    fun `rootPane registers standard desktop browser shortcuts for Ctrl and Cmd masks`() {
+        listOf(InputEvent.CTRL_DOWN_MASK, InputEvent.META_DOWN_MASK).forEach { mask ->
+            var focused = 0
+            var reloaded = 0
+            var backed = 0
+            var forwarded = 0
+            var closed = 0
+            SwingUtilities.invokeAndWait {
+                val root = JRootPane()
+                BrowserWindow.installShortcuts(
+                    rootPane = root,
+                    menuMask = mask,
+                    onFocusAddress = { focused++ },
+                    onReload = { reloaded++ },
+                    onBack = { backed++ },
+                    onForward = { forwarded++ },
+                    onClose = { closed++ },
+                )
+
+                fun trigger(stroke: KeyStroke) {
+                    val key = root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).get(stroke)
+                    val action = root.actionMap.get(key)
+                    action.actionPerformed(ActionEvent(root, ActionEvent.ACTION_PERFORMED, null))
+                }
+
+                trigger(KeyStroke.getKeyStroke(KeyEvent.VK_L, mask))
+                trigger(KeyStroke.getKeyStroke(KeyEvent.VK_R, mask))
+                trigger(KeyStroke.getKeyStroke(KeyEvent.VK_F5, 0))
+                trigger(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, InputEvent.ALT_DOWN_MASK))
+                trigger(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, InputEvent.ALT_DOWN_MASK))
+                trigger(KeyStroke.getKeyStroke(KeyEvent.VK_W, mask))
+                trigger(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0))
+            }
+
+            focused shouldBe 1
+            reloaded shouldBe 2
+            backed shouldBe 1
+            forwarded shouldBe 1
+            closed shouldBe 2
+        }
     }
 }
