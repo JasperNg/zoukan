@@ -103,11 +103,14 @@ class FfmpegImageReader(spi: ImageReaderSpi) : ImageReader(spi) {
         if (index != 0) throw IndexOutOfBoundsException("Only image 0, not $index")
     }
 
-    /** The size from the header, or from the decoded image when the header does not tell it. */
+    /** The size from the header or container probe, or from the decoded image if probing fails. */
     private fun size(index: Int): Pair<Int, Int> {
         checkIndex(index)
         image?.let { return it.width to it.height }
-        return HeifHeader.primaryImageSize(bytes()) ?: decoded(index).let { it.width to it.height }
+        val data = bytes()
+        return HeifHeader.primaryImageSize(data)
+            ?: FfmpegImageDecoder.probeSize(data)
+            ?: decoded(index).let { it.width to it.height }
     }
 
     override fun getNumImages(allowSearch: Boolean): Int = 1

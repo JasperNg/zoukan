@@ -89,6 +89,7 @@ import zoukan.desktop.app.ReadingModes
 import zoukan.desktop.compat.localized
 import zoukan.desktop.download.CbzPassword
 import zoukan.desktop.download.DownloadManager
+import zoukan.desktop.image.PageSizeLimits
 import zoukan.desktop.image.PageSizeLimits.readPageBody
 import zoukan.desktop.local.LocalFormat
 import zoukan.desktop.security.Incognito
@@ -851,7 +852,7 @@ class PageLoaderAndDecodingTest {
             val release = CountDownLatch(1)
             val secondEntered = AtomicBoolean(false)
             val first = Thread {
-                PageImage.oneImageIoDecodeAtATime {
+                PageSizeLimits.withImageIoLock {
                     inside.countDown()
                     release.await()
                 }

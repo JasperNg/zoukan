@@ -62,6 +62,9 @@ import org.bytedeco.javacpp.Pointer
 import org.bytedeco.javacpp.PointerPointer
 import tachiyomi.decoder.Format
 import tachiyomi.decoder.ImageFormats
+import zoukan.desktop.compat.localized
+import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.the_page_is_too_large_to_show
 import java.awt.AlphaComposite
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferInt
@@ -89,6 +92,54 @@ object FfmpegImageDecoder {
     fun handles(bytes: ByteArray): Boolean = ImageFormats.sniff(bytes).let { it == Format.Avif || it == Format.Heif }
 
     /**
+     * Probes container/stream dimensions from [bytes] without decoding pixels; returns null if
+     * the input cannot be opened or has no positive dimensions.
+     */
+    fun probeSize(bytes: ByteArray): Pair<Int, Int>? {
+        return try {
+            loadNatives()
+            val io = MemoryInput.open(bytes)
+            try {
+                val format = avformat_alloc_context() ?: return null
+                format.pb(io.context)
+                if (avformat_open_input(format, null as BytePointer?, null as AVInputFormat?, null as AVDictionary?) < 0) {
+                    return null
+                }
+                try {
+                    streamSize(format)?.let { return it }
+                    if (avformat_find_stream_info(format, null as PointerPointer<*>?) < 0) return null
+                    streamSize(format)
+                } finally {
+                    avformat_close_input(format)
+                }
+            } finally {
+                io.close()
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: RuntimeException) {
+            null
+        }
+    }
+
+    private fun streamSize(format: AVFormatContext): Pair<Int, Int>? {
+        val grids = tileGrids(format)
+        val grid = grids.firstOrNull { it.isDefault } ?: grids.firstOrNull()
+        if (grid != null) {
+            val params = grid.grid
+            val w = params.width().takeIf { it > 0 } ?: params.coded_width()
+            val h = params.height().takeIf { it > 0 } ?: params.coded_height()
+            if (w > 0 && h > 0) return w to h
+        }
+        val index = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, null as AVCodec?, 0)
+        if (index < 0) return null
+        val par = format.streams(index).codecpar()
+        val w = par.width()
+        val h = par.height()
+        return if (w > 0 && h > 0) w to h else null
+    }
+
+    /**
      * Decodes [bytes], which FFmpeg reads from memory (ZOUKAN: never from a temporary file, which
      * would put a decrypted page on the disk).
      */
@@ -106,7 +157,7 @@ object FfmpegImageDecoder {
             if (avformat_open_input(format, null as BytePointer?, null as AVInputFormat?, null as AVDictionary?) < 0) {
                 throw IOException("Not an image FFmpeg can open")
             }
-            return decodeOpened(format)
+            return decodeOpened(format, heldBytes = PageSizeLimits.imageIoHeldBytes(bytes))
         } finally {
             io.close()
         }
@@ -121,7 +172,7 @@ object FfmpegImageDecoder {
         } finally {
             path.close()
         }
-        return decodeOpened(format)
+        return decodeOpened(format, heldBytes = 0L)
     }
 
     private fun loadNatives() {
@@ -134,22 +185,29 @@ object FfmpegImageDecoder {
     }
 
     /** The image of an opened [format], which is closed afterwards. */
-    private fun decodeOpened(format: AVFormatContext): BufferedImage {
+    private fun decodeOpened(format: AVFormatContext, heldBytes: Long): BufferedImage {
         try {
             if (avformat_find_stream_info(format, null as PointerPointer<*>?) < 0) throw IOException("Could not read the image's streams")
+            val maxPixels = PageSizeLimits.imageIoPixelLimit(heldBytes = heldBytes)
             val grids = tileGrids(format)
             val grid = grids.firstOrNull { it.isDefault } ?: grids.firstOrNull()
             if (grid != null) {
+                val codedW = grid.grid.coded_width()
+                val codedH = grid.grid.coded_height()
+                if (codedW <= 0 || codedH <= 0) throw IOException("The image has no pixels")
+                if (PageSizeLimits.isTooLarge(codedW, codedH, maxPixels)) {
+                    throw UnreadableImageException(localized(DMR.strings.the_page_is_too_large_to_show))
+                }
                 val alpha = grids.firstOrNull { it !== grid && isAlphaGrid(format, it, grid) }
                 val alphaStreams = alpha?.streams.orEmpty()
-                val frames = decodeFirstFrames(format, (grid.streams + alphaStreams).distinct(), optional = alphaStreams.toSet())
-                val color = composeGrid(grid, frames) ?: throw IOException("The image could not be decoded")
-                return withAlpha(color, alpha?.let { composeGrid(it, frames) })
+                val frames = decodeFirstFrames(format, (grid.streams + alphaStreams).distinct(), maxPixels, optional = alphaStreams.toSet())
+                val color = composeGrid(grid, frames, maxPixels) ?: throw IOException("The image could not be decoded")
+                return withAlpha(color, alpha?.let { composeGrid(it, frames, maxPixels) })
             }
             val index = av_find_best_stream(format, AVMEDIA_TYPE_VIDEO, -1, -1, null as AVCodec?, 0)
             if (index < 0) throw IOException("The file has no image")
             val alpha = alphaStream(format, index)
-            val frames = decodeFirstFrames(format, listOfNotNull(index, alpha), optional = setOfNotNull(alpha))
+            val frames = decodeFirstFrames(format, listOfNotNull(index, alpha), maxPixels, optional = setOfNotNull(alpha))
             return withAlpha(frames.getValue(index), alpha?.let { frames[it] })
         } finally {
             avformat_close_input(format)
@@ -310,10 +368,16 @@ object FfmpegImageDecoder {
     }
 
     /** The grid's tiles from [tiles] put together, or null when a tile is missing. */
-    private fun composeGrid(grid: Grid, tiles: Map<Int, BufferedImage>): BufferedImage? {
+    private fun composeGrid(grid: Grid, tiles: Map<Int, BufferedImage>, maxPixels: Long): BufferedImage? {
         if (grid.streams.any { it !in tiles }) return null
         val params = grid.grid
-        val canvas = BufferedImage(params.coded_width(), params.coded_height(), BufferedImage.TYPE_INT_ARGB)
+        val codedW = params.coded_width()
+        val codedH = params.coded_height()
+        if (codedW <= 0 || codedH <= 0) return null
+        if (PageSizeLimits.isTooLarge(codedW, codedH, maxPixels)) {
+            throw UnreadableImageException(localized(DMR.strings.the_page_is_too_large_to_show))
+        }
+        val canvas = BufferedImage(codedW, codedH, BufferedImage.TYPE_INT_ARGB)
         val g = canvas.createGraphics()
         try {
             // Tiles replace what is under them, alpha included
@@ -339,6 +403,7 @@ object FfmpegImageDecoder {
     private fun decodeFirstFrames(
         format: AVFormatContext,
         streams: List<Int>,
+        maxPixels: Long,
         optional: Set<Int> = emptySet(),
     ): Map<Int, BufferedImage> {
         val decoders = HashMap<Int, AVCodecContext>()
@@ -348,16 +413,16 @@ object FfmpegImageDecoder {
         try {
             streams.forEach { stream ->
                 if (stream in optional) {
-                    runCatching { openDecoder(format, stream) }.getOrNull()?.let { decoders[stream] = it }
+                    runCatching { openDecoder(format, stream, maxPixels) }.getOrNull()?.let { decoders[stream] = it }
                 } else {
-                    decoders[stream] = openDecoder(format, stream)
+                    decoders[stream] = openDecoder(format, stream, maxPixels)
                 }
             }
             val wanted = streams.filter { it in decoders }
 
             fun receive(stream: Int) {
                 if (stream in images) return
-                if (avcodec_receive_frame(decoders.getValue(stream), frame) == 0) images[stream] = toImage(frame)
+                if (avcodec_receive_frame(decoders.getValue(stream), frame) == 0) images[stream] = toImage(frame, maxPixels)
             }
 
             val failed = HashSet<Int>()
@@ -389,8 +454,13 @@ object FfmpegImageDecoder {
         }
     }
 
-    private fun openDecoder(format: AVFormatContext, stream: Int): AVCodecContext {
+    private fun openDecoder(format: AVFormatContext, stream: Int, maxPixels: Long): AVCodecContext {
         val parameters = format.streams(stream).codecpar()
+        if (parameters.width() > 0 && parameters.height() > 0 &&
+            PageSizeLimits.isTooLarge(parameters.width(), parameters.height(), maxPixels)
+        ) {
+            throw UnreadableImageException(localized(DMR.strings.the_page_is_too_large_to_show))
+        }
         // FFmpeg's own AV1 decoder needs hardware decoding; libdav1d and libaom decode in software
         val codec = DECODER_NAMES[parameters.codec_id()].orEmpty().firstNotNullOfOrNull { avcodec_find_decoder_by_name(it) }
             ?: avcodec_find_decoder(parameters.codec_id())
@@ -404,9 +474,13 @@ object FfmpegImageDecoder {
     }
 
     /** The frame as an ARGB image, its YUV converted with the frame's own matrix and range. */
-    private fun toImage(frame: AVFrame): BufferedImage {
+    private fun toImage(frame: AVFrame, maxPixels: Long): BufferedImage {
         val width = frame.width()
         val height = frame.height()
+        if (width <= 0 || height <= 0) throw IOException("The image has no pixels")
+        if (PageSizeLimits.isTooLarge(width, height, maxPixels)) {
+            throw UnreadableImageException(localized(DMR.strings.the_page_is_too_large_to_show))
+        }
         val sws = sws_getContext(
             width, height, frame.format(), width, height, AV_PIX_FMT_BGRA,
             SWS_BICUBIC or SWS_ACCURATE_RND or SWS_FULL_CHR_H_INT, null, null, null as DoublePointer?,

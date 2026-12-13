@@ -13,6 +13,7 @@ import tachiyomi.decoder.Format
 import tachiyomi.decoder.ImageFormats
 import xyz.nulldev.androidcompat.graphics.byteArrayImageInputStream
 import zoukan.desktop.compat.localized
+import zoukan.desktop.image.FfmpegImageDecoder
 import zoukan.desktop.image.PageSizeLimits
 import zoukan.desktop.image.UnreadableImageException
 import zoukan.i18n.desktop.DMR
@@ -100,26 +101,24 @@ class PageImage(
             if (format == Format.Gif || format == Format.Webp) {
                 PageAnimation.of(bytes)?.let { return PageImage(it.width, it.height, emptyList(), null, it) }
             }
-            val full = try {
-                val image = Image.makeFromEncoded(bytes)
+            val full = if (format == Format.Avif || format == Format.Heif) {
+                decodeOnHeap(bytes, declared, format)
+            } else {
                 try {
-                    Bitmap.makeFromImage(image)
-                } finally {
-                    image.close()
-                }
-            } catch (e: Exception) {
-                // Skia reads JPEG, PNG, WebP, GIF and BMP; ImageIO with TwelveMonkeys and the AVIF and
-                // HEIF reader covers a few more. Their pages go the same way, cropped as the others. Read
-                // over the page's bytes: ImageIO's default spills the page to a temporary file.
-                // ImageIO decodes on the Java heap, which holds less than Skia's native memory
-                // One page at a time, so the budget is the whole of half the heap, not half per decode
-                oneImageIoDecodeAtATime {
-                    if (declared != null && isTooLarge(declared.first, declared.second, imageIoPixelLimit(heldBytes = imageIoHeldBytes(bytes)))) {
-                        throw UnreadableImageException(localized(DMR.strings.the_page_is_too_large_to_show), e)
+                    val image = Image.makeFromEncoded(bytes)
+                    try {
+                        Bitmap.makeFromImage(image)
+                    } finally {
+                        image.close()
                     }
-                    val buffered = ImageIO.read(byteArrayImageInputStream(bytes))
-                        ?: throw UnreadableImageException(localized(DMR.strings.unsupported_image_format, sniff(bytes)), e)
-                    buffered.toComposeImageBitmap().asSkiaBitmap()
+                } catch (e: Exception) {
+                    // Skia reads JPEG, PNG, WebP, GIF and BMP; ImageIO with TwelveMonkeys covers a
+                    // few more. Read over the page's bytes: ImageIO's default spills to a temp file.
+                    try {
+                        decodeOnHeap(bytes, declared, format)
+                    } catch (unreadable: UnreadableImageException) {
+                        throw if (unreadable.cause == null) UnreadableImageException(unreadable.message, e) else unreadable
+                    }
                 }
             }
             // A page far wider than the window can show is scaled down first, and the full one freed
@@ -160,19 +159,31 @@ class PageImage(
         internal fun imageIoPixelLimit(maxHeap: Long = Runtime.getRuntime().maxMemory(), heldBytes: Long = 0): Long =
             PageSizeLimits.imageIoPixelLimit(maxHeap, heldBytes)
 
+        /** Decodes [bytes] on the Java heap (FFmpeg for AVIF/HEIF, ImageIO otherwise) one page at a time. */
+        private fun decodeOnHeap(bytes: ByteArray, declared: Pair<Int, Int>?, format: Format?): Bitmap =
+            oneImageIoDecodeAtATime {
+                if (declared != null && isTooLarge(declared.first, declared.second, imageIoPixelLimit(heldBytes = imageIoHeldBytes(bytes)))) {
+                    throw UnreadableImageException(localized(DMR.strings.the_page_is_too_large_to_show))
+                }
+                val buffered = if (format == Format.Avif || format == Format.Heif) {
+                    try {
+                        FfmpegImageDecoder.decode(bytes)
+                    } catch (e: UnreadableImageException) {
+                        throw e
+                    } catch (e: Exception) {
+                        throw UnreadableImageException(localized(DMR.strings.unsupported_image_format, sniff(bytes)), e)
+                    }
+                } else {
+                    ImageIO.read(byteArrayImageInputStream(bytes))
+                        ?: throw UnreadableImageException(localized(DMR.strings.unsupported_image_format, sniff(bytes)))
+                }
+                buffered.toComposeImageBitmap().asSkiaBitmap()
+            }
+
         private fun imageIoHeldBytes(bytes: ByteArray): Long = PageSizeLimits.imageIoHeldBytes(bytes)
 
-        private val imageIoDecodes = java.util.concurrent.locks.ReentrantLock()
-
-        /** Runs [decode] while no other page decodes on ImageIO's path. */
-        internal fun <T> oneImageIoDecodeAtATime(decode: () -> T): T {
-            imageIoDecodes.lock()
-            try {
-                return decode()
-            } finally {
-                imageIoDecodes.unlock()
-            }
-        }
+        /** Runs [decode] while no other page decodes on ImageIO's or FFmpeg's heap-backed path. */
+        internal fun <T> oneImageIoDecodeAtATime(decode: () -> T): T = PageSizeLimits.withImageIoLock(decode)
 
         internal fun isTooLarge(width: Int, height: Int, maxPixels: Long, maxSide: Int = MAX_PAGE_SIDE): Boolean =
             PageSizeLimits.isTooLarge(width, height, maxPixels, maxSide)

@@ -24,6 +24,7 @@ import java.awt.Rectangle
 import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.io.File
 import javax.imageio.ImageIO
 import kotlin.math.abs
@@ -175,6 +176,95 @@ class FfmpegImageDecoderTest {
         }
         HeifHeader.primaryImageSize("....ftypavif garbage".toByteArray()) shouldBe null
         HeifHeader.primaryImageSize(ByteArray(0)) shouldBe null
+    }
+
+    private fun box(type: String, payload: ByteArray): ByteArray = ByteArrayOutputStream().also { out ->
+        DataOutputStream(out).apply {
+            writeInt(8 + payload.size)
+            write(type.toByteArray(Charsets.US_ASCII))
+            write(payload)
+        }
+    }.toByteArray()
+
+    private fun fullBox(type: String, payload: ByteArray): ByteArray =
+        box(type, byteArrayOf(0, 0, 0, 0) + payload)
+
+    private fun clapPayload(
+        wN: Int,
+        wD: Int,
+        hN: Int,
+        hD: Int,
+        hOffN: Int = 0,
+        hOffD: Int = 1,
+        vOffN: Int = 0,
+        vOffD: Int = 1,
+    ): ByteArray = ByteArrayOutputStream().also { out ->
+        DataOutputStream(out).apply {
+            writeInt(wN)
+            writeInt(wD)
+            writeInt(hN)
+            writeInt(hD)
+            writeInt(hOffN)
+            writeInt(hOffD)
+            writeInt(vOffN)
+            writeInt(vOffD)
+        }
+    }.toByteArray()
+
+    private fun avifContainer(width: Int, height: Int, clap: ByteArray? = null): ByteArray {
+        val ftyp = box("ftyp", "avif\u0000\u0000\u0000\u0000avifmif1".toByteArray(Charsets.US_ASCII))
+        val pitm = fullBox("pitm", byteArrayOf(0, 1))
+        val ispe = fullBox(
+            "ispe",
+            ByteArrayOutputStream().also { out ->
+                DataOutputStream(out).apply {
+                    writeInt(width)
+                    writeInt(height)
+                }
+            }.toByteArray(),
+        )
+        val clapBox = clap?.let { box("clap", it) }
+        val ipco = box("ipco", if (clapBox != null) ispe + clapBox else ispe)
+        val assoc = if (clapBox != null) byteArrayOf(2, 1, 2) else byteArrayOf(1, 1)
+        val ipma = fullBox("ipma", byteArrayOf(0, 0, 0, 1, 0, 1) + assoc)
+        val iprp = box("iprp", ipco + ipma)
+        val meta = fullBox("meta", pitm + iprp)
+        return ftyp + meta
+    }
+
+    @Test
+    fun `HeifHeader handles clap clean aperture and rejects malformed clap`() {
+        HeifHeader.primaryImageSize(avifContainer(32, 24, clapPayload(20, 1, 16, 1))) shouldBe (20 to 16)
+        HeifHeader.primaryImageSize(avifContainer(32, 24, clapPayload(20, 1, 16, 1, hOffN = -2, vOffN = 2))) shouldBe (20 to 16)
+        // Clipped against image bounds
+        HeifHeader.primaryImageSize(avifContainer(32, 24, clapPayload(20, 1, 16, 1, hOffN = 10))) shouldBe (16 to 16)
+        // Invalid denominators or truncated clap fall back to null
+        HeifHeader.primaryImageSize(avifContainer(32, 24, clapPayload(20, 0, 16, 1))) shouldBe null
+        HeifHeader.primaryImageSize(avifContainer(32, 24, clapPayload(20, 1, 16, 1, hOffN = 100))) shouldBe null
+        HeifHeader.primaryImageSize(avifContainer(32, 24, byteArrayOf(1, 2, 3, 4))) shouldBe null
+    }
+
+    @Test
+    fun `FfmpegImageDecoder probes dimensions without decoding and PageSizeLimits rejects absurd AVIF`() {
+        FfmpegImageDecoder.probeSize(fixture("red-32x24.avif")) shouldBe (32 to 24)
+        FfmpegImageDecoder.probeSize(fixture("blue-16x40.avif")) shouldBe (16 to 40)
+        FfmpegImageDecoder.probeSize(fixture("alpha-32x24.avif")) shouldBe (32 to 24)
+        listOf("avif-1", "avif-2", "avif-3").forEach { name ->
+            val bytes = imageResource("/e2e-fixtures/images/$name.avif")
+            FfmpegImageDecoder.probeSize(bytes) shouldBe (600 to 900)
+        }
+        FfmpegImageDecoder.probeSize("....ftypavif garbage".toByteArray()) shouldBe null
+        FfmpegImageDecoder.probeSize(ByteArray(0)) shouldBe null
+
+        listOf(60_000 to 60_000, 70_000 to 100).forEach { (w, h) ->
+            val absurd = avifContainer(w, h)
+            PageSizeLimits.declaredSize(absurd) shouldBe (w to h)
+            shouldThrow<UnreadableImageException> { PageSizeLimits.checkDeclaredSize(absurd) }
+            shouldThrow<UnreadableImageException> { PageImage.decode(absurd) }
+        }
+        val corruptAvif = "....ftypavif garbage".toByteArray()
+        PageSizeLimits.checkDeclaredSize(corruptAvif) shouldBe null
+        shouldThrow<UnreadableImageException> { PageImage.decode(corruptAvif) }.message shouldContain "AVIF"
     }
 
     @Test

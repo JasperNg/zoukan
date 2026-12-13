@@ -2,10 +2,13 @@ package zoukan.desktop.image
 
 import org.jetbrains.skia.Codec
 import org.jetbrains.skia.Data
+import tachiyomi.decoder.Format
+import tachiyomi.decoder.ImageFormats
 import xyz.nulldev.androidcompat.graphics.byteArrayImageInputStream
 import zoukan.desktop.compat.localized
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.the_page_is_too_large_to_show
+import java.util.concurrent.locks.ReentrantLock
 import javax.imageio.ImageIO
 
 /**
@@ -75,19 +78,36 @@ internal object PageSizeLimits {
      */
     fun imageIoHeldBytes(bytes: ByteArray): Long = 2L * bytes.size
 
+    private val imageIoLock = ReentrantLock()
+
+    /** Runs [block] while no other page decodes on ImageIO's or FFmpeg's heap-backed path. */
+    fun <T> withImageIoLock(block: () -> T): T {
+        imageIoLock.lock()
+        try {
+            return block()
+        } finally {
+            imageIoLock.unlock()
+        }
+    }
+
     fun isTooLarge(width: Int, height: Int, maxPixels: Long, maxSide: Int = MAX_PAGE_SIDE): Boolean =
         width > maxSide || height > maxSide || width.toLong() * height > maxPixels
 
     /**
      * Fails with an [UnreadableImageException] worded [tooLarge] when [bytes] declare a page too
      * large for the decoder that will read it ([MAX_DECODED_PIXELS] for Skia, [imageIoPixelLimit]
-     * and [MAX_PAGE_SIDE] for ImageIO), read from the image's header before anything that size is
-     * allocated. Returns the declared size, null when no reader knows it.
+     * and [MAX_PAGE_SIDE] for ImageIO/FFmpeg), read from the image's header before anything that
+     * size is allocated. Returns the declared size, null when no reader knows it.
      */
     fun checkDeclaredSize(
         bytes: ByteArray,
         tooLarge: () -> String = { localized(DMR.strings.the_page_is_too_large_to_show) },
     ): Pair<Int, Int>? {
+        if (isAvifOrHeif(bytes)) {
+            val (width, height) = heifOrAvifSize(bytes) ?: return null
+            if (isTooLarge(width, height, imageIoPixelLimit(heldBytes = imageIoHeldBytes(bytes)))) throw UnreadableImageException(tooLarge())
+            return width to height
+        }
         skiaSize(bytes)?.let { (width, height) ->
             if (isTooLarge(width, height, MAX_DECODED_PIXELS, maxSide = Int.MAX_VALUE)) throw UnreadableImageException(tooLarge())
             return width to height
@@ -109,7 +129,14 @@ internal object PageSizeLimits {
     }
 
     /** The width and height the image in [bytes] declares, without decoding it; null when no reader knows it. */
-    fun declaredSize(bytes: ByteArray): Pair<Int, Int>? = skiaSize(bytes) ?: imageIoSize(bytes)
+    fun declaredSize(bytes: ByteArray): Pair<Int, Int>? =
+        if (isAvifOrHeif(bytes)) heifOrAvifSize(bytes) else skiaSize(bytes) ?: imageIoSize(bytes)
+
+    private fun isAvifOrHeif(bytes: ByteArray): Boolean =
+        ImageFormats.sniff(bytes).let { it == Format.Avif || it == Format.Heif }
+
+    private fun heifOrAvifSize(bytes: ByteArray): Pair<Int, Int>? =
+        HeifHeader.primaryImageSize(bytes) ?: FfmpegImageDecoder.probeSize(bytes)
 
     /** The size Skia's codec reads from the header; null when Skia does not read the type. */
     private fun skiaSize(bytes: ByteArray): Pair<Int, Int>? = try {

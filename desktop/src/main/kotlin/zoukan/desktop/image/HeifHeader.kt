@@ -1,15 +1,18 @@
 package zoukan.desktop.image
 
+import kotlin.math.roundToInt
+
 /**
  * Reads the size of an AVIF or HEIF image from its header, without decoding it: the `ispe`
- * (image spatial extents) property of the primary item, as libavif and libheif do for their size.
+ * (image spatial extents) property of the primary item, cropped by `clap` (clean aperture) when
+ * present, as libavif and libheif do for their size.
  */
 internal object HeifHeader {
     private class Box(val type: String, val start: Int, val end: Int)
 
     /**
-     * The primary image's width and height, or null when the header does not tell them plainly:
-     * no `ispe`, or a `clap` crop that FFmpeg applies when it decodes (the decoded size differs).
+     * The primary image's width and height (after any `clap` crop), or null when the header does
+     * not tell them plainly.
      */
     fun primaryImageSize(bytes: ByteArray): Pair<Int, Int>? =
         runCatching { read(bytes) }.getOrNull()
@@ -27,12 +30,39 @@ internal object HeifHeader {
         val indexes = iprpChildren.filter { it.type == "ipma" }.firstNotNullOfOrNull { associations(bytes, it, primary) } ?: return null
         // Property indexes count from 1; 0 means no property
         val associated = indexes.mapNotNull { properties.getOrNull(it - 1) }
-        if (associated.any { it.type == "clap" }) return null
         val ispe = associated.firstOrNull { it.type == "ispe" } ?: return null
         val width = u32(bytes, ispe.start + 4)
         val height = u32(bytes, ispe.start + 8)
         if (width <= 0 || height <= 0 || width > Int.MAX_VALUE || height > Int.MAX_VALUE) return null
-        return width.toInt() to height.toInt()
+        val clap = associated.firstOrNull { it.type == "clap" } ?: return width.toInt() to height.toInt()
+        return cleanApertureSize(bytes, clap, width.toInt(), height.toInt())
+    }
+
+    /** Clean aperture crop dimensions from [clap] bounded by [width] x [height], or null if invalid. */
+    private fun cleanApertureSize(bytes: ByteArray, clap: Box, width: Int, height: Int): Pair<Int, Int>? {
+        if (clap.end - clap.start < 32) return null
+        val s = clap.start
+        val wN = u32(bytes, s)
+        val wD = u32(bytes, s + 4)
+        val hN = u32(bytes, s + 8)
+        val hD = u32(bytes, s + 12)
+        val hOffN = i32(bytes, s + 16)
+        val hOffD = u32(bytes, s + 20)
+        val vOffN = i32(bytes, s + 24)
+        val vOffD = u32(bytes, s + 28)
+        if (wN <= 0 || wD <= 0 || hN <= 0 || hD <= 0 || hOffD <= 0 || vOffD <= 0) return null
+        val cw = wN.toDouble() / wD
+        val ch = hN.toDouble() / hD
+        val hOff = hOffN.toDouble() / hOffD
+        val vOff = vOffN.toDouble() / vOffD
+        val left = ((width - cw) / 2.0 + hOff).roundToInt().coerceIn(0, width)
+        val right = ((width + cw) / 2.0 + hOff).roundToInt().coerceIn(0, width)
+        val top = ((height - ch) / 2.0 + vOff).roundToInt().coerceIn(0, height)
+        val bottom = ((height + ch) / 2.0 + vOff).roundToInt().coerceIn(0, height)
+        val croppedW = right - left
+        val croppedH = bottom - top
+        if (croppedW <= 0 || croppedH <= 0) return null
+        return croppedW to croppedH
     }
 
     /** The property indexes [ipma] gives [item], or null when it lists no such item. */
@@ -91,4 +121,6 @@ internal object HeifHeader {
     private fun u16(bytes: ByteArray, p: Int): Long = ((bytes[p].toLong() and 0xFF) shl 8) or (bytes[p + 1].toLong() and 0xFF)
 
     private fun u32(bytes: ByteArray, p: Int): Long = (u16(bytes, p) shl 16) or u16(bytes, p + 2)
+
+    private fun i32(bytes: ByteArray, p: Int): Int = u32(bytes, p).toInt()
 }
