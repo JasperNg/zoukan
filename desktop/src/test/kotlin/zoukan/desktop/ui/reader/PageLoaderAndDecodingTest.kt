@@ -494,7 +494,7 @@ class PageLoaderAndDecodingTest {
                                 // Native decoders ignore thread interruption and still return a decoded image
                             }
                         }
-                        val bitmap = Bitmap().apply { allocN32Premul(8, 8) }
+                        val bitmap = Bitmap().apply { allocPixels(ImageInfo.makeN32Premul(8, 8)) }
                         createdBitmap.set(bitmap)
                         PageImage(8, 8, listOf(bitmap.asComposeImageBitmap()), owned = listOf(bitmap)).also {
                             createdImage.set(it)

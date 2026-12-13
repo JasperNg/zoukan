@@ -854,8 +854,8 @@ class PagedViewerTest {
                     defaultReadingMode().set(ReadingModes.LEFT_TO_RIGHT)
                 }
                 val manga = Manga.create().copy(id = 1, source = 4242, initialized = true)
-                val chapter1 = Chapter.create().copy(id = 10, mangaId = 1, name = "Chapter 1", url = "/c/1", chapterNumber = 1f)
-                val chapter2 = Chapter.create().copy(id = 20, mangaId = 1, name = "Chapter 2", url = "/c/2", chapterNumber = 2f)
+                val chapter1 = Chapter.create().copy(id = 10, mangaId = 1, name = "Chapter 1", url = "/c/1", chapterNumber = 1.0)
+                val chapter2 = Chapter.create().copy(id = 20, mangaId = 1, name = "Chapter 2", url = "/c/2", chapterNumber = 2.0)
                 val pages = List(4) { Page(it, imageUrl = "https://example.invalid/${it + 1}.png") }
                 val bytes = List(4) { pngBytes(0x112233 * (it + 1)) }
                 val chapterLoads = AtomicInteger(0)
