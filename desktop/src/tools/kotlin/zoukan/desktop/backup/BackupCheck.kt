@@ -5,6 +5,8 @@ import kotlinx.coroutines.runBlocking
 import zoukan.desktop.Platform
 import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.ZoukanRuntime
+import zoukan.desktop.app.SelfTest
+import zoukan.desktop.db.DesktopSqliteDriver
 import zoukan.desktop.secrets.SecretStore
 import java.io.File
 import java.nio.file.Files
@@ -51,8 +53,18 @@ object BackupCheck {
                 sizes = BackupComparison.sizes(before),
             )
         } finally {
-            if (keepProfile) println("Profile kept at $profile") else zoukan.desktop.download.SafeDelete.deleteTreeNoFollow(profile.toPath())
+            cleanupProfile(profile, keepProfile)
         }
+    }
+
+    internal fun cleanupProfile(
+        profile: File,
+        keepProfile: Boolean,
+        closeConnections: () -> Unit = { DesktopSqliteDriver.closeOpenConnections() },
+        deleteProfile: (File) -> Boolean = SelfTest::deleteProfile,
+    ) {
+        runCatching { closeConnections() }
+        if (keepProfile) println("Profile kept at $profile") else deleteProfile(profile)
     }
 
     fun markdown(result: Result): String = buildString {

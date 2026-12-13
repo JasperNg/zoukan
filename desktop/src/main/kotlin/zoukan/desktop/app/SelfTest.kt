@@ -21,6 +21,7 @@ import zoukan.desktop.Platform
 import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.ZoukanRuntime
 import zoukan.desktop.app.DesktopPreferences
+import zoukan.desktop.db.DesktopSqliteDriver
 import zoukan.desktop.network.PersistentCookieStore
 import zoukan.desktop.secrets.FileSecretStore
 import zoukan.desktop.secrets.MacKeychainStore
@@ -85,110 +86,114 @@ object SelfTest {
         }
 
         val profile = Files.createTempDirectory("zoukan-selftest").toFile()
-        // The throwaway profile keeps its database key in a file; the OS store is checked apart
-        System.setProperty(SecretStore.FILE_STORE_PROPERTY, "true")
-        System.setProperty("zoukan.noCrashDialog", "true")
-        val dirs = ZoukanDirs(profile)
+        try {
+            // The throwaway profile keeps its database key in a file; the OS store is checked apart
+            System.setProperty(SecretStore.FILE_STORE_PROPERTY, "true")
+            System.setProperty("zoukan.noCrashDialog", "true")
+            val dirs = ZoukanDirs(profile)
 
-        check("Runtime") {
-            val home = File(System.getProperty("java.home"))
-            "${System.getProperty("java.vm.vendor")} ${System.getProperty("java.runtime.version")}, ${System.getProperty("os.arch")}, at $home" +
-                if (System.getProperty("jpackage.app-version") != null) " (bundled, app ${System.getProperty("jpackage.app-version")})" else ""
-        }
-        check("JDK modules") {
-            val missing = checkedModules.filter { ModuleLayer.boot().findModule(it).isEmpty }
-            require(missing.isEmpty()) { "missing ${missing.joinToString()}" }
-            "${ModuleLayer.boot().modules().size} modules, including ${checkedModules.size} checked"
-        }
-        check("Version") { "Zoukan ${AppVersion.name}, releases from ${AppVersion.releaseRepo}" }
-        check("OS secret store") {
-            val store: SecretStore = when (Platform.current) {
-                Platform.WINDOWS -> WindowsCredentialStore()
-                Platform.MACOS -> MacKeychainStore()
-                Platform.LINUX -> FileSecretStore(File(profile, "os-secrets"))
+            check("Runtime") {
+                val home = File(System.getProperty("java.home"))
+                "${System.getProperty("java.vm.vendor")} ${System.getProperty("java.runtime.version")}, ${System.getProperty("os.arch")}, at $home" +
+                    if (System.getProperty("jpackage.app-version") != null) " (bundled, app ${System.getProperty("jpackage.app-version")})" else ""
             }
-            val key = "selftest-${UUID.randomUUID()}"
-            val value = UUID.randomUUID().toString()
-            store.set(key, value)
-            try {
-                require(store.get(key) == value) { "read back a different value" }
-            } finally {
-                store.delete(key)
+            check("JDK modules") {
+                val missing = checkedModules.filter { ModuleLayer.boot().findModule(it).isEmpty }
+                require(missing.isEmpty()) { "missing ${missing.joinToString()}" }
+                "${ModuleLayer.boot().modules().size} modules, including ${checkedModules.size} checked"
             }
-            require(store.get(key) == null) { "the test entry was not deleted" }
-            "${store.name}: write, read and delete work"
-        }
-        check("Start the runtime") {
-            ZoukanRuntime.start(dirs, interactiveBrowser = false)
-            "profile $profile"
-        }
-        check("Encrypted database") {
-            val handler = Injekt.get<DatabaseHandler>()
-            val stores = runBlocking { handler.awaitList { extension_storeQueries.getAll() } }
-            val header = dirs.database.inputStream().use { it.readNBytes(16) }.toString(Charsets.ISO_8859_1)
-            require(!header.startsWith("SQLite format 3")) { "the database file is not encrypted" }
-            "opened ${dirs.database.name}, ${stores.size} extension stores, file encrypted"
-        }
-        check("Extensions") {
-            val manager = Injekt.get<DesktopExtensionManager>()
-            runBlocking { manager.init() }
-            "${manager.installedExtensionsFlow.value.size} installed, ${Injekt.get<SourceManager>().getAll().size} sources"
-        }
-        check("Crash logs") {
-            val file = CrashReporter.write(Thread.currentThread(), RuntimeException("self-test, not a real crash"), fatal = false)
-                ?: error("crash logs are not set up")
-            require(file.readText().contains("self-test")) { "the report is empty" }
-            file.delete()
-            require(File(dirs.logs, "zoukan.log").isFile) { "no log file" }
-            "reports in ${dirs.crashes}, log in ${dirs.logs}"
-        }
-        if (options.network) {
-            checkOutcome("Update check") {
-                runCatching {
-                    val token = System.getenv(TOKEN_ENV)?.takeIf { it.isNotBlank() }
-                    val checker = token
-                        ?.let { UpdateChecker(Injekt.get<NetworkHelper>().client, MemorySecretStore(UpdateChecker.TOKEN_KEY, it)) }
-                        ?: Updates.checker
-                    updateCheckOutcome(runBlocking { checker.check() }, withToken = token != null)
-                }.getOrElse { Outcome(Status.FAIL, "${it::class.simpleName}: ${it.message}") }
+            check("Version") { "Zoukan ${AppVersion.name}, releases from ${AppVersion.releaseRepo}" }
+            check("OS secret store") {
+                val store: SecretStore = when (Platform.current) {
+                    Platform.WINDOWS -> WindowsCredentialStore()
+                    Platform.MACOS -> MacKeychainStore()
+                    Platform.LINUX -> FileSecretStore(File(profile, "os-secrets"))
+                }
+                val key = "selftest-${UUID.randomUUID()}"
+                val value = UUID.randomUUID().toString()
+                store.set(key, value)
+                try {
+                    require(store.get(key) == value) { "read back a different value" }
+                } finally {
+                    store.delete(key)
+                }
+                require(store.get(key) == null) { "the test entry was not deleted" }
+                "${store.name}: write, read and delete work"
             }
-        }
-        if (options.ui) {
-            check("Window") {
-                startUi(dirs)
-                var shown = false
-                application(exitProcessOnExit = false) {
-                    Window(onCloseRequest = ::exitApplication, title = "Zoukan self-test", state = rememberWindowState(size = DpSize(1000.dp, 700.dp))) {
-                        ZoukanContent(Injekt.get<DesktopPreferences>())
-                        LaunchedEffect(Unit) {
-                            delay(6000)
-                            shown = true
-                            exitApplication()
+            check("Start the runtime") {
+                ZoukanRuntime.start(dirs, interactiveBrowser = false)
+                "profile $profile"
+            }
+            check("Encrypted database") {
+                val handler = Injekt.get<DatabaseHandler>()
+                val stores = runBlocking { handler.awaitList { extension_storeQueries.getAll() } }
+                val header = dirs.database.inputStream().use { it.readNBytes(16) }.toString(Charsets.ISO_8859_1)
+                require(!header.startsWith("SQLite format 3")) { "the database file is not encrypted" }
+                "opened ${dirs.database.name}, ${stores.size} extension stores, file encrypted"
+            }
+            check("Extensions") {
+                val manager = Injekt.get<DesktopExtensionManager>()
+                runBlocking { manager.init() }
+                "${manager.installedExtensionsFlow.value.size} installed, ${Injekt.get<SourceManager>().getAll().size} sources"
+            }
+            check("Crash logs") {
+                val file = CrashReporter.write(Thread.currentThread(), RuntimeException("self-test, not a real crash"), fatal = false)
+                    ?: error("crash logs are not set up")
+                require(file.readText().contains("self-test")) { "the report is empty" }
+                file.delete()
+                require(File(dirs.logs, "zoukan.log").isFile) { "no log file" }
+                "reports in ${dirs.crashes}, log in ${dirs.logs}"
+            }
+            if (options.network) {
+                checkOutcome("Update check") {
+                    runCatching {
+                        val token = System.getenv(TOKEN_ENV)?.takeIf { it.isNotBlank() }
+                        val checker = token
+                            ?.let { UpdateChecker(Injekt.get<NetworkHelper>().client, MemorySecretStore(UpdateChecker.TOKEN_KEY, it)) }
+                            ?: Updates.checker
+                        updateCheckOutcome(runBlocking { checker.check() }, withToken = token != null)
+                    }.getOrElse { Outcome(Status.FAIL, "${it::class.simpleName}: ${it.message}") }
+                }
+            }
+            if (options.ui) {
+                check("Window") {
+                    startUi(dirs)
+                    var shown = false
+                    application(exitProcessOnExit = false) {
+                        Window(onCloseRequest = ::exitApplication, title = "Zoukan self-test", state = rememberWindowState(size = DpSize(1000.dp, 700.dp))) {
+                            ZoukanContent(Injekt.get<DesktopPreferences>())
+                            LaunchedEffect(Unit) {
+                                delay(6000)
+                                shown = true
+                                exitApplication()
+                            }
                         }
                     }
+                    require(shown) { "the window closed early" }
+                    "opened and drew the main window for 6 seconds"
                 }
-                require(shown) { "the window closed early" }
-                "opened and drew the main window for 6 seconds"
             }
-        }
 
-        val passed = checks.none { it.status == Status.FAIL }
-        val markdown = buildString {
-            appendLine("# Zoukan self-test: ${if (passed) "passed" else "FAILED"}")
-            appendLine()
-            appendLine("${Platform.id}, ${java.time.LocalDateTime.now()}")
-            appendLine()
-            appendLine("| Check | Result | Detail |")
-            appendLine("|---|---|---|")
-            checks.forEach { appendLine("| ${it.name} | ${it.status.label} | ${it.detail.replace("|", "\\|").replace("\n", " ")} |") }
+            val passed = checks.none { it.status == Status.FAIL }
+            val markdown = buildString {
+                appendLine("# Zoukan self-test: ${if (passed) "passed" else "FAILED"}")
+                appendLine()
+                appendLine("${Platform.id}, ${java.time.LocalDateTime.now()}")
+                appendLine()
+                appendLine("| Check | Result | Detail |")
+                appendLine("|---|---|---|")
+                checks.forEach { appendLine("| ${it.name} | ${it.status.label} | ${it.detail.replace("|", "\\|").replace("\n", " ")} |") }
+            }
+            println(markdown)
+            options.report?.let {
+                it.absoluteFile.parentFile?.mkdirs()
+                it.writeText(markdown)
+            }
+            return if (passed) 0 else 1
+        } finally {
+            runCatching { DesktopSqliteDriver.closeOpenConnections() }
+            if (!options.keep) deleteProfile(profile)
         }
-        println(markdown)
-        options.report?.let {
-            it.absoluteFile.parentFile?.mkdirs()
-            it.writeText(markdown)
-        }
-        if (!options.keep) deleteProfile(profile)
-        return if (passed) 0 else 1
     }
 
     /**
@@ -222,11 +227,12 @@ object SelfTest {
     }
 
     /**
-     * Deletes the throwaway profile. What would write into it later is stopped first: the cookie
-     * store's shutdown save and the settings files' shutdown flush would create the folder again,
-     * and on Windows the open log file can't be deleted.
+     * Deletes the throwaway profile. What would hold files open or write into it later is stopped
+     * first: on Windows an open database connection, log file, or deferred store flush would fail
+     * deletion or recreate the folder.
      */
     internal fun deleteProfile(profile: File): Boolean {
+        runCatching { DesktopSqliteDriver.closeOpenConnections() }
         runCatching { ((CookieHandler.getDefault() as? CookieManager)?.cookieStore as? PersistentCookieStore)?.close() }
         runCatching { JavaSharedPreferences.flushPendingSaves() }
         runCatching {

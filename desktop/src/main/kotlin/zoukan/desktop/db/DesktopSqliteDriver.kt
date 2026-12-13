@@ -310,6 +310,9 @@ class DesktopSqliteDriver(
             }
         }
 
+        /** How many drivers currently hold an open database-thread connection, for tests. */
+        internal fun openConnectionCount(): Int = openDrivers.size
+
         /**
          * Like SQLDelight's `JdbcSqliteDriver(url, properties, schema)`: creates [schema] in a new
          * database, or migrates an older one, by `PRAGMA user_version`.

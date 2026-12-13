@@ -19,6 +19,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import tachiyomi.data.AndroidDatabaseHandler
 import tachiyomi.data.Database
+import zoukan.desktop.app.SelfTest
+import zoukan.desktop.backup.BackupCheck
 import zoukan.desktop.runWithDataFolderLock
 import zoukan.desktop.secrets.SecretStore
 import zoukan.desktop.testing.Await
@@ -390,6 +392,61 @@ class DesktopSqliteDriverTest {
         DesktopSqliteDriver.closeOpenConnections()
 
         wal.exists() shouldBe false
+    }
+
+    @Test
+    fun `SelfTest deleteProfile closes open DesktopSqliteDriver connections before deleting the profile`() = runBlocking<Unit> {
+        val profile = File(temp, "selftest-profile").apply { mkdirs() }
+        val profileDriver = DesktopSqliteDriver.withSchema(
+            url = "jdbc:sqlite:${File(profile, "zoukan.db").absolutePath}",
+            properties = DesktopDatabase.properties(ByteArray(32) { it.toByte() }),
+            databaseThread = thread,
+            schema = Database.Schema,
+        )
+        driver = profileDriver
+        val dispatcher = thread.executor.asCoroutineDispatcher()
+        val handler = AndroidDatabaseHandler(DesktopDatabase.createDatabase(profileDriver), profileDriver, dispatcher, dispatcher)
+        handler.await(inTransaction = true) { categoriesQueries.insert("SelfTestRow", 1, 0, 0L) }
+        File(profile, "zoukan.db-wal").exists() shouldBe true
+        (DesktopSqliteDriver.openConnectionCount() > 0) shouldBe true
+
+        SelfTest.deleteProfile(profile) shouldBe true
+
+        DesktopSqliteDriver.openConnectionCount() shouldBe 0
+        profile.exists() shouldBe false
+    }
+
+    @Test
+    fun `BackupCheck cleanupProfile closes open DesktopSqliteDriver connections before keeping or deleting`() = runBlocking<Unit> {
+        val profile = File(temp, "backup-check-profile").apply { mkdirs() }
+        val profileDriver = DesktopSqliteDriver.withSchema(
+            url = "jdbc:sqlite:${File(profile, "zoukan.db").absolutePath}",
+            properties = DesktopDatabase.properties(ByteArray(32) { it.toByte() }),
+            databaseThread = thread,
+            schema = Database.Schema,
+        )
+        driver = profileDriver
+        val dispatcher = thread.executor.asCoroutineDispatcher()
+        val handler = AndroidDatabaseHandler(DesktopDatabase.createDatabase(profileDriver), profileDriver, dispatcher, dispatcher)
+        handler.await(inTransaction = true) { categoriesQueries.insert("BackupCheckRow", 1, 0, 0L) }
+        val wal = File(profile, "zoukan.db-wal")
+        wal.exists() shouldBe true
+        (DesktopSqliteDriver.openConnectionCount() > 0) shouldBe true
+
+        BackupCheck.cleanupProfile(profile, keepProfile = true)
+
+        DesktopSqliteDriver.openConnectionCount() shouldBe 0
+        wal.exists() shouldBe false
+        profile.exists() shouldBe true
+
+        handler.await(inTransaction = true) { categoriesQueries.insert("BackupCheckRow2", 2, 0, 0L) }
+        wal.exists() shouldBe true
+        (DesktopSqliteDriver.openConnectionCount() > 0) shouldBe true
+
+        BackupCheck.cleanupProfile(profile, keepProfile = false)
+
+        DesktopSqliteDriver.openConnectionCount() shouldBe 0
+        profile.exists() shouldBe false
     }
 
     @Test
