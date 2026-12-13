@@ -35,6 +35,14 @@ class CbzPassword(
 
     fun isSet(): Boolean = get() != null
 
+    /**
+     * Reads the password from the secret store, throwing on store failure (unlike [get], which
+     * returns null so background readers and cover caches do not crash on a denied prompt).
+     */
+    internal fun getOrThrow(): CharArray? = secrets.get(KEY)?.takeIf { it.isNotEmpty() }?.toCharArray()
+
+    internal fun isSetOrThrow(): Boolean = getOrThrow() != null
+
     fun set(password: String) {
         try {
             if (password.isEmpty()) secrets.delete(KEY) else secrets.set(KEY, password)

@@ -140,6 +140,7 @@ import zoukan.desktop.ui.common.Corners
 import zoukan.desktop.ui.common.LazyColumn
 import zoukan.desktop.ui.common.ScreenHeader
 import zoukan.desktop.ui.common.Spacing
+import zoukan.desktop.ui.common.collectAsState
 import zoukan.desktop.ui.common.snapshotFailedPrompt
 import zoukan.desktop.ui.reader.ReaderSettingChoices
 import zoukan.i18n.desktop.DMR
@@ -246,19 +247,19 @@ fun SettingsTab(model: SettingsScreenModel) {
     val securityPreferences = remember { Injekt.get<SecurityPreferences>() }
     val cbzPassword = remember { Injekt.get<CbzPassword>() }
     var passwordDialog by remember { mutableStateOf(false) }
-    var hasPassword by remember { mutableStateOf(false) }
+    var hasPassword by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(cbzPassword) {
         hasPassword = withContext(Dispatchers.IO) {
             try {
-                cbzPassword.isSet()
+                cbzPassword.isSetOrThrow()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 logcat("SettingsTab", LogPriority.WARN) { "Could not read download password state: ${e.message}" }
-                false
+                null
             } catch (e: LinkageError) {
                 logcat("SettingsTab", LogPriority.WARN) { "Could not read download password state: ${e.message}" }
-                false
+                null
             }
         }
     }
@@ -513,7 +514,7 @@ internal fun LazyListScope.readerSettings(preferences: DesktopPreferences) {
 private fun LazyListScope.downloadSettings(
     downloadPreferences: DownloadPreferences,
     securityPreferences: SecurityPreferences,
-    hasPassword: Boolean,
+    hasPassword: Boolean?,
     onEditPassword: () -> Unit,
 ) {
     settingsGroup(localized(MR.strings.pref_category_downloads))
@@ -524,19 +525,20 @@ private fun LazyListScope.downloadSettings(
     item(key = "downloads-concurrent-pages") { SliderPreference(localized(MR.strings.pref_download_concurrent_pages), downloadPreferences.parallelPageLimit(), 1..15) { "$it" } }
     // ZOUKAN: "Include chapter URL hash" is in Advanced, as on Android
     item(key = "downloads-password-protect") {
+        val protectDownloads by securityPreferences.passwordProtectDownloads().collectAsState()
         SwitchPreference(
             localized(DMR.strings.password_protect_downloads),
             securityPreferences.passwordProtectDownloads(),
-            if (hasPassword) localized(DMR.strings.new_cbz_downloads_are_encrypted_with) else localized(DMR.strings.set_a_download_password_first_only_cbz),
-            // As Android: nothing to encrypt with until a password is set
-            enabled = hasPassword,
+            if (hasPassword == true) localized(DMR.strings.new_cbz_downloads_are_encrypted_with) else localized(DMR.strings.set_a_download_password_first_only_cbz),
+            // As Android: nothing to encrypt with until a password is set; still allow disabling protection
+            enabled = protectDownloads || hasPassword == true,
         )
     }
     item(key = "downloads-set-password") {
         SettingRow(
-            if (hasPassword) localized(DMR.strings.change_the_download_password) else localized(DMR.strings.set_the_download_password),
+            if (hasPassword == true) localized(DMR.strings.change_the_download_password) else localized(DMR.strings.set_the_download_password),
             localized(DMR.strings.kept_in_use_the_same_password, Injekt.get<zoukan.desktop.secrets.SecretStore>().name) +
-                if (hasPassword) " " + localized(DMR.strings.existing_downloads_keep_their_password) else "",
+                if (hasPassword == true) " " + localized(DMR.strings.existing_downloads_keep_their_password) else "",
             onClick = onEditPassword,
         )
     }

@@ -60,7 +60,7 @@ private enum class PendingChange { Save, Remove }
 internal fun DownloadPasswordDialog(
     cbzPassword: CbzPassword,
     protectDownloads: Preference<Boolean>,
-    hasPassword: Boolean,
+    hasPassword: Boolean?,
     onPasswordChanged: (hasPassword: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -74,19 +74,22 @@ internal fun DownloadPasswordDialog(
 
     // The OS secret store can refuse (a denied Keychain prompt, a locked keyring): the user gets a
     // toast and the dialog stays open, rather than an exception that would close the app
-    suspend fun storeOrToast(value: String): Boolean = try {
-        withContext(Dispatchers.IO) { cbzPassword.set(value) }
-        true
+    suspend fun <T> secretStoreOrToast(action: String, block: () -> T): Result<T> = try {
+        Result.success(withContext(Dispatchers.IO) { block() })
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
         // A refusal, or the native store failing to load (a LinkageError from JNA)
         if (e !is Exception && e !is LinkageError) throw e
-        logcat("DownloadPasswordDialog", LogPriority.WARN) { "Could not store the download password: ${e.message}" }
+        logcat("DownloadPasswordDialog", LogPriority.WARN) { "Could not $action the download password: ${e.message}" }
         Toasts.show(secretStoreError(e))
-        pending = null
-        false
+        Result.failure(e)
     }
+
+    suspend fun storeOrToast(value: String): Boolean =
+        secretStoreOrToast("store") { cbzPassword.set(value) }
+            .onFailure { pending = null }
+            .isSuccess
 
     suspend fun performSave() {
         if (!storeOrToast(password)) return
@@ -117,9 +120,16 @@ internal fun DownloadPasswordDialog(
     fun submitSave() {
         if (busy || password.isEmpty() || password != repeat) return
         runBusy {
-            // Chapters downloaded with the current password need it: a different one asks first
-            val current = if (hasPassword) withContext(Dispatchers.IO) { cbzPassword.get()?.concatToString() } else null
-            if (hasPassword && current != password) pending = PendingChange.Save else performSave()
+            // Chapters downloaded with the current password need it: a different one asks first.
+            // When hasPassword is unknown (null: pending or failed initial check), read the store rather than overwriting.
+            val current = if (hasPassword != false) {
+                secretStoreOrToast("read") { cbzPassword.getOrThrow()?.concatToString() }
+                    .getOrElse { return@runBusy }
+            } else {
+                null
+            }
+            val exists = hasPassword == true || current != null
+            if (exists && current != password) pending = PendingChange.Save else performSave()
         }
     }
 
@@ -191,7 +201,7 @@ internal fun DownloadPasswordDialog(
         },
         dismissButton = {
             Row {
-                if (hasPassword) {
+                if (hasPassword == true) {
                     TextButton(enabled = !busy, onClick = { pending = PendingChange.Remove }) { Text(localized(MR.strings.action_remove)) }
                 }
                 TextButton(enabled = !busy, onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) }

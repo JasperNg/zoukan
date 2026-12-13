@@ -1,5 +1,6 @@
 package zoukan.desktop.ui.settings
 
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -24,14 +26,20 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runDesktopComposeUiTest
+import cafe.adriel.voyager.core.screen.Screen
+import cafe.adriel.voyager.navigator.Navigator
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -39,6 +47,8 @@ import org.junit.jupiter.api.extension.RegisterExtension
 import org.junit.jupiter.api.io.TempDir
 import tachiyomi.core.common.preference.DesktopPreferenceStore
 import tachiyomi.core.common.preference.PreferenceStore
+import tachiyomi.domain.category.interactor.GetCategories
+import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_close
@@ -49,12 +59,14 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.addSingleton
 import xyz.nulldev.androidcompat.io.sharedprefs.ForTestsOnly
 import xyz.nulldev.androidcompat.io.sharedprefs.JavaSharedPreferences
+import zoukan.desktop.app.DesktopPreferences
 import zoukan.desktop.compat.localized
 import zoukan.desktop.download.CbzPassword
 import zoukan.desktop.secrets.FileSecretStore
 import zoukan.desktop.secrets.SecretStore
 import zoukan.desktop.testing.FreshInjekt
 import zoukan.desktop.testing.UserMessages
+import zoukan.desktop.testing.fakes.FailingSecretStore
 import zoukan.desktop.testing.fakes.MemorySecretStore
 import zoukan.desktop.ui.common.LazyColumn
 import zoukan.desktop.ui.e2eEffectContext
@@ -64,7 +76,9 @@ import zoukan.i18n.desktop.hide_value
 import zoukan.i18n.desktop.license_apache_2
 import zoukan.i18n.desktop.license_mpl_2
 import zoukan.i18n.desktop.licenses_notice
+import zoukan.i18n.desktop.password_protect_downloads
 import zoukan.i18n.desktop.passwords_do_not_match
+import zoukan.i18n.desktop.set_the_download_password
 import zoukan.i18n.desktop.show_value
 import zoukan.i18n.desktop.source_code
 import java.io.File
@@ -86,6 +100,7 @@ class DownloadPasswordDialogTest {
     /** The OS secret store, which can refuse a write (a denied Keychain prompt, a locked keyring). */
     private class RefusingStore(private val inner: SecretStore) : SecretStore by inner {
         var refuse = false
+        var refuseReads = false
 
         /** Fail as the native store does when its library cannot load, instead of refusing. */
         var unloadable = false
@@ -106,6 +121,10 @@ class DownloadPasswordDialogTest {
             reads.incrementAndGet()
             callThreads.add(Thread.currentThread())
             gate?.await(5, TimeUnit.SECONDS)
+            if (refuseReads) {
+                if (unloadable) throw UnsatisfiedLinkError("no Security framework")
+                check(!refuse) { "denied" }
+            }
             return inner.get(key)
         }
 
@@ -137,11 +156,11 @@ class DownloadPasswordDialogTest {
     private var dismissed = false
     private var changed: Boolean? = null
 
-    private fun ComposeUiTest.showDialog() = setContent {
+    private fun ComposeUiTest.showDialog(hasPassword: Boolean? = true) = setContent {
         DownloadPasswordDialog(
             password,
             security.passwordProtectDownloads(),
-            hasPassword = true,
+            hasPassword = hasPassword,
             onPasswordChanged = { changed = it },
             onDismiss = { dismissed = true },
         )
@@ -344,6 +363,131 @@ class DownloadPasswordDialogTest {
         onNodeWithTag("download-password-repeat").performKeyInput { pressKey(Key.Enter) }
         waitUntil(timeoutMillis = 5_000) { dismissed }
         dismissed shouldBe true
+    }
+
+    @Test
+    fun `a secret store that refuses reading the current password keeps the dialog open and does not overwrite it`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+        UserMessages().use { messages ->
+            showDialog(hasPassword = true)
+            store.refuse = true
+            store.refuseReads = true
+            onNodeWithTag("download-password").performTextInput("new-pass")
+            onNodeWithTag("download-password-repeat").performTextInput("new-pass")
+            onNodeWithText(localized(MR.strings.action_save)).performClick()
+            waitUntil(timeoutMillis = 5_000) {
+                messages.toasts.isNotEmpty() &&
+                    onNodeWithTag("download-password").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Disabled) == null
+            }
+
+            store.refuse = false
+            store.refuseReads = false
+            password.get()?.concatToString() shouldBe "old-pass"
+            dismissed shouldBe false
+            changed shouldBe null
+            store.attempts.get() shouldBe 0
+        }
+    }
+
+    @Test
+    fun `when hasPassword is unknown and a password exists, saving a different password asks first and read failure keeps it`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+        UserMessages().use { messages ->
+            showDialog(hasPassword = null)
+            store.unloadable = true
+            store.refuseReads = true
+            onNodeWithTag("download-password").performTextInput("new-pass")
+            onNodeWithTag("download-password-repeat").performTextInput("new-pass")
+            onNodeWithText(localized(MR.strings.action_save)).performClick()
+            waitUntil(timeoutMillis = 5_000) {
+                messages.toasts.isNotEmpty() &&
+                    onNodeWithTag("download-password").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Disabled) == null
+            }
+            store.attempts.get() shouldBe 0
+            dismissed shouldBe false
+
+            // Once reading succeeds, saving a different password asks before overwriting
+            store.unloadable = false
+            store.refuseReads = false
+            onNodeWithText(localized(MR.strings.action_save)).performClick()
+            waitUntil(timeoutMillis = 5_000) {
+                onAllNodesWithText(localized(DMR.strings.download_password_change_warning)).fetchSemanticsNodes().isNotEmpty()
+            }
+            warningShown()
+            password.get()?.concatToString() shouldBe "old-pass"
+        }
+    }
+}
+
+@OptIn(ExperimentalTestApi::class, ForTestsOnly::class)
+class DownloadSettingsPasswordStateTest {
+    @JvmField
+    @RegisterExtension
+    val injekt = FreshInjekt()
+
+    private object Blank : Screen {
+        @Composable
+        override fun Content() = Unit
+    }
+
+    @Test
+    fun `SettingsTab keeps password-protect enabled to turn off and refuses silent overwrite when store read fails`() {
+        val store = DesktopPreferenceStore(JavaSharedPreferences("downloads_settings_state_${System.nanoTime()}"))
+        val failing = FailingSecretStore().apply {
+            backing.set(CbzPassword.KEY, "old-pass")
+            failOn(FailingSecretStore.Operation.READ, FailingSecretStore.Failure.DENIED)
+        }
+        val security = SecurityPreferences(store)
+        security.passwordProtectDownloads().set(true)
+        Injekt.addSingleton<PreferenceStore>(store)
+        Injekt.addSingleton(DesktopPreferences(store))
+        Injekt.addSingleton(DownloadPreferences(store))
+        Injekt.addSingleton(security)
+        Injekt.addSingleton<SecretStore>(failing)
+        Injekt.addSingleton(CbzPassword(failing, security))
+        Injekt.addSingleton(
+            mockk<GetCategories>(relaxed = true) {
+                every { subscribe() } returns MutableStateFlow(emptyList())
+            },
+        )
+        val model = SettingsScreenModel(
+            initialCategory = SettingsCategory.Downloads,
+            isMangaDexInstalled = { false },
+            trackersProvider = { emptyList() },
+        )
+
+        try {
+            UserMessages().use { messages ->
+                runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+                    setContent {
+                        Navigator(Blank) {
+                            SettingsTab(model)
+                        }
+                    }
+                    waitForIdle()
+
+                    onAllNodes(hasScrollAction()).onLast().performScrollToKey("downloads-password-protect")
+                    onNodeWithText(localized(DMR.strings.password_protect_downloads)).assertIsEnabled().performClick()
+                    waitUntil(timeoutMillis = 5_000) { !security.passwordProtectDownloads().get() }
+                    security.passwordProtectDownloads().get() shouldBe false
+
+                    onAllNodes(hasScrollAction()).onLast().performScrollToKey("downloads-set-password")
+                    onNodeWithText(localized(DMR.strings.set_the_download_password)).performClick()
+                    waitForIdle()
+
+                    onNodeWithTag("download-password").performTextInput("new-pass")
+                    onNodeWithTag("download-password-repeat").performTextInput("new-pass")
+                    onNodeWithText(localized(MR.strings.action_save)).performClick()
+                    waitUntil(timeoutMillis = 5_000) {
+                        messages.toasts.isNotEmpty() &&
+                            onNodeWithTag("download-password").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Disabled) == null
+                    }
+
+                    failing.backing.get(CbzPassword.KEY) shouldBe "old-pass"
+                    failing.attemptedWrites shouldBe emptyList()
+                }
+            }
+        } finally {
+            JavaSharedPreferences.awaitPendingSaves()
+        }
     }
 }
 
