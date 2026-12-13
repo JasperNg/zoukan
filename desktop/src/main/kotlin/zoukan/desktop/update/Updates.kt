@@ -163,20 +163,34 @@ object Updates {
 
     private var job: Job? = null
 
-    fun start(scope: CoroutineScope) {
-        if (job?.isActive == true || Platform.current == Platform.LINUX) return
+    internal fun isCheckDue(now: Long = System.currentTimeMillis()): Boolean =
+        autoCheck().get() && now - lastCheck().get() >= CHECK_EVERY.inWholeMilliseconds
+
+    fun start(scope: CoroutineScope) = start(scope, Platform.current, System::currentTimeMillis)
+
+    internal fun start(
+        scope: CoroutineScope,
+        platform: Platform = Platform.current,
+        now: () -> Long = System::currentTimeMillis,
+    ) {
+        if (job?.isActive == true || platform == Platform.LINUX) return
         job = scope.launch {
             delay(30.seconds)
-            if (autoCheck().get()) {
+            if (isCheckDue(now())) {
                 check(manual = false)
             }
             while (isActive) {
                 delay(30.minutes)
-                if (autoCheck().get() && System.currentTimeMillis() - lastCheck().get() >= CHECK_EVERY.inWholeMilliseconds) {
+                if (isCheckDue(now())) {
                     check(manual = false)
                 }
             }
         }
+    }
+
+    internal fun stopForTests() {
+        job?.cancel()
+        job = null
     }
 
     suspend fun check(manual: Boolean = true) {

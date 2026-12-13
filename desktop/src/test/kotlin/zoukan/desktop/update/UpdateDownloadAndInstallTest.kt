@@ -26,9 +26,14 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.jupiter.api.AfterEach
@@ -91,6 +96,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.SwingUtilities
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * An update's download and checks offline (Updates.downloadVerified): the release list, the
@@ -497,6 +505,7 @@ class UpdateInstallFlowTest {
 
     @AfterEach
     fun tearDown() {
+        Updates.stopForTests()
         SystemEffects.current = SystemEffects.Native
         Updates.checkerForTests = null
         Updates.releaseSignatureForTests = null
@@ -615,6 +624,101 @@ class UpdateInstallFlowTest {
         Updates.state.value.shouldBeInstanceOf<UpdateStates.State.Result>()
             .result.shouldBeInstanceOf<UpdateChecker.Result.Failed>()
         Updates.lastCheck().get() shouldBe 0L
+    }
+
+    @Test
+    fun `isCheckDue enforces autoCheck and the 24h interval`() {
+        val now = 1_700_000_000_000L
+        Updates.autoCheck().set(true)
+        Updates.lastCheck().set(0L)
+        Updates.isCheckDue(now) shouldBe true
+
+        Updates.lastCheck().set(now - 23.hours.inWholeMilliseconds)
+        Updates.isCheckDue(now) shouldBe false
+
+        Updates.lastCheck().set(now - 24.hours.inWholeMilliseconds)
+        Updates.isCheckDue(now) shouldBe true
+
+        Updates.autoCheck().set(false)
+        Updates.isCheckDue(now) shouldBe false
+    }
+
+    @Test
+    fun `startup check skips when checked within 24h and runs once 24h have elapsed`() {
+        releases.publish()
+        Updates.checkerForTests = UpdateChecker(releases.client(OkHttpClient()), Injekt.get())
+        if (Updates.state.value is UpdateStates.State.Downloaded) {
+            runBlocking { Updates.check(manual = true) }
+        }
+        val requestsBefore = server.requests.count { it == releases.releasesPath }
+        val baseTime = System.currentTimeMillis()
+        Updates.autoCheck().set(true)
+        Updates.lastCheck().set(baseTime - 1.hours.inWholeMilliseconds)
+
+        val scheduler = TestCoroutineScheduler()
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        try {
+            Updates.start(scope, platform = Platform.WINDOWS) { baseTime + scheduler.currentTime }
+
+            // 30s startup check must not hit the server because lastCheck was 1h ago
+            scheduler.advanceTimeBy(30.seconds + 1.seconds)
+            scheduler.runCurrent()
+            server.requests.count { it == releases.releasesPath } shouldBe requestsBefore
+
+            // Still under 24h at 22h59m after start
+            scheduler.advanceTimeBy(22.hours + 30.minutes)
+            scheduler.runCurrent()
+            server.requests.count { it == releases.releasesPath } shouldBe requestsBefore
+
+            // Past 24h on the next 30m tick -> runs once
+            scheduler.advanceTimeBy(30.minutes)
+            scheduler.runCurrent()
+            Await.until("scheduled check after 24h") {
+                scheduler.runCurrent()
+                server.requests.count { it == releases.releasesPath } == requestsBefore + 1 &&
+                    Updates.state.value !is UpdateStates.State.Checking
+            }
+        } finally {
+            scope.cancel()
+            Updates.stopForTests()
+            Await.until("update check state settled") {
+                scheduler.advanceUntilIdle()
+                Updates.state.value !is UpdateStates.State.Checking
+            }
+        }
+    }
+
+    @Test
+    fun `startup check runs after 30s on first launch when lastCheck is 0`() {
+        releases.publish()
+        Updates.checkerForTests = UpdateChecker(releases.client(OkHttpClient()), Injekt.get())
+        if (Updates.state.value is UpdateStates.State.Downloaded) {
+            runBlocking { Updates.check(manual = true) }
+        }
+        val requestsBefore = server.requests.count { it == releases.releasesPath }
+        val baseTime = System.currentTimeMillis()
+        Updates.autoCheck().set(true)
+        Updates.lastCheck().set(0L)
+
+        val scheduler = TestCoroutineScheduler()
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        try {
+            Updates.start(scope, platform = Platform.WINDOWS) { baseTime + scheduler.currentTime }
+            scheduler.advanceTimeBy(30.seconds + 1.seconds)
+            scheduler.runCurrent()
+            Await.until("first-launch startup check") {
+                scheduler.runCurrent()
+                server.requests.count { it == releases.releasesPath } == requestsBefore + 1 &&
+                    Updates.state.value !is UpdateStates.State.Checking
+            }
+        } finally {
+            scope.cancel()
+            Updates.stopForTests()
+            Await.until("update check state settled") {
+                scheduler.advanceUntilIdle()
+                Updates.state.value !is UpdateStates.State.Checking
+            }
+        }
     }
 
     @Test
