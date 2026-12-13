@@ -37,9 +37,13 @@ class BackgroundJobs(
     private val sourceManager: SourceManager,
     /** Tells the user that background work stopped until a restart (the VM ran out of memory). */
     private val onStopped: () -> Unit = ::tellBackgroundWorkStopped,
+    private val syncManager: () -> eu.kanade.tachiyomi.data.sync.SyncManager = { Injekt.get() },
+    private val ehGalleryUpdater: () -> zoukan.desktop.exh.EhGalleryUpdater = { Injekt.get() },
+    private val trackChapters: () -> TrackChapters = { Injekt.get() },
 ) {
     /** The loop; guarded by `this`, as start and stop may come from different threads. */
     private var job: Job? = null
+    private var ehJob: Job? = null
 
     @Synchronized
     fun start(scope: CoroutineScope) {
@@ -50,7 +54,7 @@ class BackgroundJobs(
             delay(START_DELAY)
             while (isActive) {
                 try {
-                    tick()
+                    tick(this)
                 } catch (e: CancellationException) {
                     // Stopped: not a failure
                     throw e
@@ -82,33 +86,44 @@ class BackgroundJobs(
     fun stop() {
         job?.cancel()
         job = null
+        ehJob?.cancel()
+        ehJob = null
     }
 
-    private suspend fun tick(now: Long = System.currentTimeMillis()) {
+    internal suspend fun tick(scope: CoroutineScope, now: Long = System.currentTimeMillis()) {
         // A restore is rewriting the library: none of this may run until it is done, and the next
         // check retries
         if (RestoreGate.isRestoring) {
             logcat { "A backup restore is running; the background work waits" }
             return
         }
-        if (libraryUpdateDue(now) && !libraryUpdater.isRunning && restrictionsMet()) {
+        val initialUpdateDue = libraryUpdateDue(now)
+        // Data sync on its interval, in place of SyncDataJob: sync before the scheduled library
+        // update so library changes from another device are applied before fetching chapters.
+        val sync = syncManager()
+        val syncDue = sync.isDue(now)
+        if (syncDue) sync.syncData()
+        val updateDue = if (syncDue) libraryUpdateDue(now) else initialUpdateDue
+        if (updateDue && !libraryUpdater.isRunning && restrictionsMet()) {
             logcat { "Starting the scheduled library update" }
             libraryUpdater.start(manual = false)
         }
         if (autoBackup.isDue(now)) autoBackup.run()
-        // Data sync on its interval, in place of SyncDataJob
-        val sync = Injekt.get<eu.kanade.tachiyomi.data.sync.SyncManager>()
-        if (sync.isDue(now)) sync.syncData()
-        // E-Hentai gallery updates, in place of EHentaiUpdateWorker
-        zoukan.desktop.app.runCatchingCancellable { Injekt.get<zoukan.desktop.exh.EhGalleryUpdater>().runIfDue() }
-            .onFailure {
-                if (it is CancellationException) throw it
-                logcat(LogPriority.WARN, it) { "Updating E-Hentai galleries failed" }
+        // E-Hentai gallery updates, in place of EHentaiUpdateWorker: launched so long gallery
+        // rounds do not block subsequent checks in the 1-minute loop.
+        if (ehJob?.isActive != true) {
+            ehJob = scope.launch {
+                zoukan.desktop.app.runCatchingCancellable { ehGalleryUpdater().runIfDue() }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        logcat(LogPriority.WARN, it) { "Updating E-Hentai galleries failed" }
+                    }
             }
+        }
         // Tracker updates that failed (offline, site down), in place of DelayedTrackingUpdateJob
         if (now - lastTrackingRetry >= TRACKING_RETRY_EVERY) {
             lastTrackingRetry = now
-            zoukan.desktop.app.runCatchingCancellable { Injekt.get<TrackChapters>().retryDelayed() }
+            zoukan.desktop.app.runCatchingCancellable { trackChapters().retryDelayed() }
                 .onFailure {
                     if (it is CancellationException) throw it
                     logcat(LogPriority.WARN, it) { "Retrying tracker updates failed" }

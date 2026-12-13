@@ -1,17 +1,21 @@
 package zoukan.desktop.library
 
+import eu.kanade.tachiyomi.data.sync.SyncManager
 import eu.kanade.tachiyomi.source.Source
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -21,10 +25,14 @@ import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.Preference
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.model.Manga
+import zoukan.desktop.backup.AutoBackup
 import zoukan.desktop.domain.RefreshManga
+import zoukan.desktop.exh.EhGalleryUpdater
 import zoukan.desktop.testing.Await
+import zoukan.desktop.track.TrackChapters
 import java.io.InputStream
 import java.io.OutputStream
 import java.time.Duration
@@ -297,5 +305,110 @@ class PowerStatusTest {
         PowerStatus.parsePmset("Now drawing from 'AC Power'") shouldBe true
         PowerStatus.parsePmset("Now drawing from 'Battery Power'") shouldBe false
         PowerStatus.parsePmset(null) shouldBe null
+    }
+}
+
+class BackgroundJobsTickTest {
+
+    @Test
+    fun `tick runs syncData before starting scheduled libraryUpdater`() = runBlocking<Unit> {
+        val events = mutableListOf<String>()
+        val preferences = mockk<LibraryPreferences> {
+            every { autoUpdateInterval() } returns mockk<Preference<Int>> { every { get() } returns 12 }
+            every { lastUpdatedTimestamp() } returns mockk<Preference<Long>> { every { get() } returns 0L }
+            every { autoUpdateDeviceRestrictions() } returns mockk<Preference<Set<String>>> { every { get() } returns emptySet() }
+        }
+        val libraryUpdater = mockk<LibraryUpdater>(relaxed = true) {
+            every { isRunning } returns false
+            every { start(any(), any(), any(), any(), any()) } answers {
+                events += "update"
+                true
+            }
+        }
+        val sync = mockk<SyncManager> {
+            every { isDue(any()) } returns true
+            coEvery { syncData() } coAnswers { events += "sync" }
+        }
+        val jobs = BackgroundJobs(
+            libraryPreferences = preferences,
+            libraryUpdater = libraryUpdater,
+            autoBackup = mockk { every { isDue(any()) } returns false },
+            sourceManager = mockk { every { isInitialized } returns MutableStateFlow(true) },
+            syncManager = { sync },
+            ehGalleryUpdater = { mockk(relaxed = true) },
+            trackChapters = { mockk(relaxed = true) },
+        )
+
+        val scheduler = TestCoroutineScheduler()
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        try {
+            jobs.tick(scope, now = 20L * 60 * 60 * 1000)
+            events shouldBe listOf("sync", "update")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `tick launches EhGalleryUpdater without blocking backup or tracking retry and stop cancels it`() = runBlocking<Unit> {
+        val preferences = mockk<LibraryPreferences> {
+            every { autoUpdateInterval() } returns mockk<Preference<Int>> { every { get() } returns 0 }
+        }
+        val ehStarted = CompletableDeferred<Unit>()
+        val ehGate = CompletableDeferred<Unit>()
+        val ehCancelled = CompletableDeferred<Unit>()
+        val ehRuns = AtomicInteger(0)
+        val ehUpdater = mockk<EhGalleryUpdater> {
+            coEvery { runIfDue() } coAnswers {
+                ehRuns.incrementAndGet()
+                ehStarted.complete(Unit)
+                try {
+                    ehGate.await()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    ehCancelled.complete(Unit)
+                    throw e
+                }
+            }
+        }
+        val autoBackup = mockk<AutoBackup> {
+            every { isDue(any()) } returns true
+            coEvery { run() } returns null
+        }
+        val trackChapters = mockk<TrackChapters>(relaxed = true)
+        val jobs = BackgroundJobs(
+            libraryPreferences = preferences,
+            libraryUpdater = mockk(relaxed = true),
+            autoBackup = autoBackup,
+            sourceManager = mockk { every { isInitialized } returns MutableStateFlow(true) },
+            syncManager = { mockk { every { isDue(any()) } returns false } },
+            ehGalleryUpdater = { ehUpdater },
+            trackChapters = { trackChapters },
+        )
+
+        val scheduler = TestCoroutineScheduler()
+        val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        try {
+            // tick returns before EhGalleryUpdater finishes, and runs autoBackup & tracking retry
+            jobs.tick(scope, now = 20L * 60 * 1000)
+            coVerify(exactly = 1) { autoBackup.run() }
+            coVerify(exactly = 1) { trackChapters.retryDelayed() }
+
+            scheduler.runCurrent()
+            withTimeout(5_000) { ehStarted.await() }
+            ehRuns.get() shouldBe 1
+
+            // A second tick while ehJob is still active does not start another gallery update
+            jobs.tick(scope, now = 21L * 60 * 1000)
+            scheduler.runCurrent()
+            ehRuns.get() shouldBe 1
+
+            // Stopping BackgroundJobs cancels the in-flight ehJob
+            jobs.stop()
+            scheduler.runCurrent()
+            withTimeout(5_000) { ehCancelled.await() }
+        } finally {
+            ehGate.complete(Unit)
+            scope.cancel()
+        }
     }
 }

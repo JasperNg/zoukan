@@ -188,6 +188,51 @@ class LibraryUpdaterCancelTest {
     }
 
     @Test
+    fun `cancelling an update restores the previous lastUpdatedTimestamp`() = runBlocking<Unit> {
+        val started = CountDownLatch(1)
+        val getLibraryManga = mockk<GetLibraryManga> {
+            coEvery { await() } coAnswers {
+                started.countDown()
+                awaitCancellation()
+            }
+        }
+        val timestamp = mockk<Preference<Long>>(relaxed = true) { every { get() } returns 1234L }
+        val preferences = mockk<LibraryPreferences> {
+            every { lastUpdatedTimestamp() } returns timestamp
+        }
+        val updater = LibraryUpdater(
+            dirs = mockk(),
+            getLibraryManga = getLibraryManga,
+            refreshManga = mockk(),
+            sourceManager = mockk(),
+            preferences = preferences,
+            fetchInterval = mockk(),
+            filterChaptersForDownload = mockk(),
+            downloadManager = mockk(),
+            errors = mockk(relaxed = true),
+            getManga = mockk(),
+            getMergedMangaForDownloading = mockk(),
+            getTracks = mockk(),
+            insertTrack = mockk(),
+            trackerManager = mockk(),
+            syncPreferences = mockk { every { syncService() } returns mockk<Preference<Int>> { every { get() } returns 0 } },
+            syncManager = { mockk() },
+        )
+
+        updater.start() shouldBe true
+        started.await(10, TimeUnit.SECONDS) shouldBe true
+        updater.cancel()
+        withTimeout(10_000) { updater.join() }
+
+        verify { timestamp.set(1234L) }
+
+        val runJob = launch { updater.run() }
+        yield()
+        runJob.cancelAndJoin()
+        verify(exactly = 2) { timestamp.set(1234L) }
+    }
+
+    @Test
     fun `a cancel right after a start from another thread stops the update`() = runBlocking<Unit> {
         val inStart = CountDownLatch(1)
         val release = CountDownLatch(1)

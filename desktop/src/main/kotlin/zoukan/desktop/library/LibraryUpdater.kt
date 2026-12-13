@@ -211,166 +211,171 @@ class LibraryUpdater(
     ): Result {
         val previousUpdate = preferences.lastUpdatedTimestamp().get()
         preferences.lastUpdatedTimestamp().set(System.currentTimeMillis())
-        zoukan.desktop.app.runCatchingCancellable { errors.clean() }.onFailure { logcat(LogPriority.WARN, it) { "Cleaning the update errors failed" } }
-        val library = getLibraryManga.await().distinctBy { it.manga.id }
-        val (selected, skipped) = if (mangaIds != null) {
-            // KMK: a targeted update keeps only "Not set to always update" of the skip rules
-            library.filter {
-                it.manga.id in mangaIds &&
-                    !(it.manga.updateStrategy == UpdateStrategy.ONLY_FETCH_ONCE && it.totalChapters > 0L)
-            } to emptyList()
-        } else {
-            select(library, categoryId, ignoreRestrictions, groupIds)
-        }
-        // ZOUKAN -->
-        // SY: E-Hentai, ExHentai, nhentai and Pururin are left out of the library update; the
-        // E-Hentai gallery updates check E-Hentai galleries
-        val toUpdate = selected.filterNot { it.manga.source in LIBRARY_UPDATE_EXCLUDED_SOURCES }
-        // ZOUKAN <--
-        val total = toUpdate.size
-        _progress.value = Progress(0, total, emptyList())
-
-        val failures = mutableListOf<Failure>()
-        val withNew = mutableListOf<Manga>()
-        var newChapters = 0
-        var queued = 0
-        var done = 0
-        val current = linkedSetOf<String>()
-        val lock = Any()
-
-        // SY -->
-        val mdList = trackerManager.mdList
-        val mdListLogged = mdList.isLoggedIn
-        // SY <--
-
-        val stoppedForRestore = AtomicBoolean(false)
-
-        /** Updates one entry: its details and chapters, its downloads and its update error. */
-        suspend fun updateEntry(manga: Manga) {
-            // Don't continue to update if the entry left the library
-            if (getManga.await(manga.id)?.favorite != true) {
-                _progress.value = synchronized(lock) {
-                    done++
-                    Progress(done, total, current.toList())
-                }
-                return
+        var completed = false
+        try {
+            zoukan.desktop.app.runCatchingCancellable { errors.clean() }.onFailure { logcat(LogPriority.WARN, it) { "Cleaning the update errors failed" } }
+            val library = getLibraryManga.await().distinctBy { it.manga.id }
+            val (selected, skipped) = if (mangaIds != null) {
+                // KMK: a targeted update keeps only "Not set to always update" of the skip rules
+                library.filter {
+                    it.manga.id in mangaIds &&
+                        !(it.manga.updateStrategy == UpdateStrategy.ONLY_FETCH_ONCE && it.totalChapters > 0L)
+                } to emptyList()
+            } else {
+                select(library, categoryId, ignoreRestrictions, groupIds)
             }
-            _progress.value = synchronized(lock) {
-                current += manga.title
-                Progress(done, total, current.toList())
-            }
-            try {
-                if (sourceManager.get(manga.source) == null) throw SourceNotFoundException()
-                val result = refreshManga(
-                    manga,
-                    fetchDetails = preferences.autoUpdateMetadata().get(),
-                    fetchChapters = true,
-                )
-                // Only an entry still in the library has new chapters, as Android's updateManga
-                val newOnes = if (result.manga.favorite) result.newChapters.sortedByDescending { it.sourceOrder } else emptyList()
-                if (newOnes.isNotEmpty()) {
-                    val toDownload = filterChaptersForDownload.await(result.manga, newOnes)
-                    if (toDownload.isNotEmpty()) downloadChapters(result.manga, toDownload)
-                    synchronized(lock) {
-                        newChapters += newOnes.size
-                        queued += toDownload.size
-                        withNew += result.manga
+            // ZOUKAN -->
+            // SY: E-Hentai, ExHentai, nhentai and Pururin are left out of the library update; the
+            // E-Hentai gallery updates check E-Hentai galleries
+            val toUpdate = selected.filterNot { it.manga.source in LIBRARY_UPDATE_EXCLUDED_SOURCES }
+            // ZOUKAN <--
+            val total = toUpdate.size
+            _progress.value = Progress(0, total, emptyList())
+
+            val failures = mutableListOf<Failure>()
+            val withNew = mutableListOf<Manga>()
+            var newChapters = 0
+            var queued = 0
+            var done = 0
+            val current = linkedSetOf<String>()
+            val lock = Any()
+
+            // SY -->
+            val mdList = trackerManager.mdList
+            val mdListLogged = mdList.isLoggedIn
+            // SY <--
+
+            val stoppedForRestore = AtomicBoolean(false)
+
+            /** Updates one entry: its details and chapters, its downloads and its update error. */
+            suspend fun updateEntry(manga: Manga) {
+                // Don't continue to update if the entry left the library
+                if (getManga.await(manga.id)?.favorite != true) {
+                    _progress.value = synchronized(lock) {
+                        done++
+                        Progress(done, total, current.toList())
                     }
-                    synchronized(lock) { preferences.newUpdatesCount().set(preferences.newUpdatesCount().get() + newOnes.size) }
+                    return
                 }
-                try {
-                    errors.clear(manga.id)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    e.rethrowIfFatal()
-                    logcat(LogPriority.WARN, e) { "Clearing the update error of ${manga.title} failed" }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                e.rethrowIfVmFailure()
-                val message = errorMessage(e)
-                logcat(LogPriority.WARN, e) { "Updating ${manga.title} failed" }
-                synchronized(lock) { failures += Failure(manga, message) }
-                try {
-                    errors.record(manga.id, message)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    e.rethrowIfFatal()
-                    logcat(LogPriority.WARN, e) { "Saving the update error of ${manga.title} failed" }
-                }
-            } finally {
                 _progress.value = synchronized(lock) {
-                    current -= manga.title
-                    done++
+                    current += manga.title
                     Progress(done, total, current.toList())
                 }
+                try {
+                    if (sourceManager.get(manga.source) == null) throw SourceNotFoundException()
+                    val result = refreshManga(
+                        manga,
+                        fetchDetails = preferences.autoUpdateMetadata().get(),
+                        fetchChapters = true,
+                    )
+                    // Only an entry still in the library has new chapters, as Android's updateManga
+                    val newOnes = if (result.manga.favorite) result.newChapters.sortedByDescending { it.sourceOrder } else emptyList()
+                    if (newOnes.isNotEmpty()) {
+                        val toDownload = filterChaptersForDownload.await(result.manga, newOnes)
+                        if (toDownload.isNotEmpty()) downloadChapters(result.manga, toDownload)
+                        synchronized(lock) {
+                            newChapters += newOnes.size
+                            queued += toDownload.size
+                            withNew += result.manga
+                        }
+                        synchronized(lock) { preferences.newUpdatesCount().set(preferences.newUpdatesCount().get() + newOnes.size) }
+                    }
+                    try {
+                        errors.clear(manga.id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        e.rethrowIfFatal()
+                        logcat(LogPriority.WARN, e) { "Clearing the update error of ${manga.title} failed" }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    e.rethrowIfVmFailure()
+                    val message = errorMessage(e)
+                    logcat(LogPriority.WARN, e) { "Updating ${manga.title} failed" }
+                    synchronized(lock) { failures += Failure(manga, message) }
+                    try {
+                        errors.record(manga.id, message)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        e.rethrowIfFatal()
+                        logcat(LogPriority.WARN, e) { "Saving the update error of ${manga.title} failed" }
+                    }
+                } finally {
+                    _progress.value = synchronized(lock) {
+                        current -= manga.title
+                        done++
+                        Progress(done, total, current.toList())
+                    }
+                }
             }
-        }
 
-        val semaphore = Semaphore(PARALLEL_SOURCES)
-        coroutineScope {
-            toUpdate.groupBy { it.manga.source }.values.map { entries ->
-                async {
-                    semaphore.withPermit {
-                        // SY -->
-                        // MangaDex entries get their MDList track while signed in to MDList
-                        if (mdListLogged && entries.firstOrNull()?.let { it.manga.source in mangaDexSourceIds } == true) {
-                            launch {
-                                entries.forEach { (manga) ->
-                                    // ZOUKAN: not into a library a restore is rewriting
-                                    RestoreGate.unlessRestoring {
-                                        try {
-                                            val tracks = getTracks.await(manga.id)
-                                            if (tracks.isEmpty() || tracks.none { it.trackerId == TrackerManager.MDLIST }) {
-                                                val track = mdList.createInitialTracker(manga)
-                                                insertTrack.await(mdList.refresh(track).toDomainTrack(false)!!)
+            val semaphore = Semaphore(PARALLEL_SOURCES)
+            coroutineScope {
+                toUpdate.groupBy { it.manga.source }.values.map { entries ->
+                    async {
+                        semaphore.withPermit {
+                            // SY -->
+                            // MangaDex entries get their MDList track while signed in to MDList
+                            if (mdListLogged && entries.firstOrNull()?.let { it.manga.source in mangaDexSourceIds } == true) {
+                                launch {
+                                    entries.forEach { (manga) ->
+                                        // ZOUKAN: not into a library a restore is rewriting
+                                        RestoreGate.unlessRestoring {
+                                            try {
+                                                val tracks = getTracks.await(manga.id)
+                                                if (tracks.isEmpty() || tracks.none { it.trackerId == TrackerManager.MDLIST }) {
+                                                    val track = mdList.createInitialTracker(manga)
+                                                    insertTrack.await(mdList.refresh(track).toDomainTrack(false)!!)
+                                                }
+                                            } catch (e: Exception) {
+                                                if (e is CancellationException) throw e
+                                                logcat(LogPriority.ERROR, e) { "Error adding initial track for ${manga.title}" }
                                             }
-                                        } catch (e: Exception) {
-                                            if (e is CancellationException) throw e
-                                            logcat(LogPriority.ERROR, e) { "Error adding initial track for ${manga.title}" }
-                                        }
-                                    } ?: return@launch
+                                        } ?: return@launch
+                                    }
                                 }
                             }
-                        }
-                        // SY <--
-                        for (item in entries) {
-                            val manga = item.manga
-                            ensureActive()
-                            // Each entry holds the restore gate while it reads and writes the
-                            // library; once a restore is asked for, the rest of the update stops
-                            // and the restore waits only for the entries being updated
-                            val ran = RestoreGate.unlessRestoring {
-                                updateEntry(manga)
-                                true
-                            }
-                            if (ran == null) {
-                                if (stoppedForRestore.compareAndSet(false, true)) {
-                                    logcat { "A backup restore started; the library update stops" }
+                            // SY <--
+                            for (item in entries) {
+                                val manga = item.manga
+                                ensureActive()
+                                // Each entry holds the restore gate while it reads and writes the
+                                // library; once a restore is asked for, the rest of the update stops
+                                // and the restore waits only for the entries being updated
+                                val ran = RestoreGate.unlessRestoring {
+                                    updateEntry(manga)
+                                    true
                                 }
-                                break
+                                if (ran == null) {
+                                    if (stoppedForRestore.compareAndSet(false, true)) {
+                                        logcat { "A backup restore started; the library update stops" }
+                                    }
+                                    break
+                                }
                             }
                         }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
+
+            // Downloads start once the update ends, as on Android: sites may not like both at once
+            if (queued > 0) downloadManager.start()
+
+            completed = !stoppedForRestore.get()
+
+            val errorFile = if (failures.isNotEmpty()) writeErrors(failures) else null
+            return Result(
+                total, newChapters, withNew, queued, skipped, failures, errorFile, toUpdate.map { it.manga },
+                stoppedForRestore = stoppedForRestore.get(),
+            )
+        } finally {
+            // A stopped or cancelled update did not check the rest: keep the previous time, so the
+            // schedule runs the update again instead of waiting a full interval
+            if (!completed) preferences.lastUpdatedTimestamp().set(previousUpdate)
         }
-
-        // Downloads start once the update ends, as on Android: sites may not like both at once
-        if (queued > 0) downloadManager.start()
-
-        // A stopped update did not check the rest: keep the previous time, so the schedule runs
-        // the update again instead of waiting a full interval
-        if (stoppedForRestore.get()) preferences.lastUpdatedTimestamp().set(previousUpdate)
-
-        val errorFile = if (failures.isNotEmpty()) writeErrors(failures) else null
-        return Result(
-            total, newChapters, withNew, queued, skipped, failures, errorFile, toUpdate.map { it.manga },
-            stoppedForRestore = stoppedForRestore.get(),
-        )
     }
 
     /**
