@@ -188,7 +188,7 @@ class LibraryUpdaterCancelTest {
     }
 
     @Test
-    fun `cancelling an update restores the previous lastUpdatedTimestamp`() = runBlocking<Unit> {
+    fun `cancelling an update does not restore the previous lastUpdatedTimestamp`() = runBlocking<Unit> {
         val started = CountDownLatch(1)
         val getLibraryManga = mockk<GetLibraryManga> {
             coEvery { await() } coAnswers {
@@ -224,12 +224,14 @@ class LibraryUpdaterCancelTest {
         updater.cancel()
         withTimeout(10_000) { updater.join() }
 
-        verify { timestamp.set(1234L) }
+        verify(exactly = 0) { timestamp.set(1234L) }
+        verify(exactly = 1) { timestamp.set(match { it > 1234L }) }
 
         val runJob = launch { updater.run() }
         yield()
         runJob.cancelAndJoin()
-        verify(exactly = 2) { timestamp.set(1234L) }
+        verify(exactly = 0) { timestamp.set(1234L) }
+        verify(exactly = 2) { timestamp.set(match { it > 1234L }) }
     }
 
     @Test

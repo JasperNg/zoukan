@@ -224,7 +224,7 @@ class LibraryUpdater(
     ): Result {
         val previousUpdate = preferences.lastUpdatedTimestamp().get()
         preferences.lastUpdatedTimestamp().set(System.currentTimeMillis())
-        var completed = false
+        val stoppedForRestore = AtomicBoolean(false)
         try {
             zoukan.desktop.app.runCatchingCancellable { errors.clean() }.onFailure { logcat(LogPriority.WARN, it) { "Cleaning the update errors failed" } }
             val library = getLibraryManga.await().distinctBy { it.manga.id }
@@ -257,8 +257,6 @@ class LibraryUpdater(
             val mdList = trackerManager.mdList
             val mdListLogged = mdList.isLoggedIn
             // SY <--
-
-            val stoppedForRestore = AtomicBoolean(false)
 
             /** Updates one entry: its details and chapters, its downloads and its update error. */
             suspend fun updateEntry(manga: Manga) {
@@ -377,17 +375,15 @@ class LibraryUpdater(
             // Downloads start once the update ends, as on Android: sites may not like both at once
             if (queued > 0) downloadManager.start()
 
-            completed = !stoppedForRestore.get()
-
             val errorFile = if (failures.isNotEmpty()) writeErrors(failures) else null
             return Result(
                 total, newChapters, withNew, queued, skipped, failures, errorFile, toUpdate.map { it.manga },
                 stoppedForRestore = stoppedForRestore.get(),
             )
         } finally {
-            // A stopped or cancelled update did not check the rest: keep the previous time, so the
-            // schedule runs the update again instead of waiting a full interval
-            if (!completed) preferences.lastUpdatedTimestamp().set(previousUpdate)
+            // Only an update stopped by a backup restore keeps the previous time so the schedule
+            // retries after the restore; a manual cancel keeps the new time so it does not restart.
+            if (stoppedForRestore.get()) preferences.lastUpdatedTimestamp().set(previousUpdate)
         }
     }
 

@@ -32,6 +32,7 @@ import uy.kohesive.injekt.api.get
 import zoukan.desktop.db.DesktopSqliteDriver
 import zoukan.extension.DesktopSourceManager
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -40,6 +41,7 @@ import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Date
+import java.util.zip.GZIPInputStream
 
 /**
  * Creates and restores `.tachibk` backups on desktop with the code the Android app uses (the shared
@@ -93,7 +95,7 @@ class DesktopBackups(
             val hashing = HashingSink.sha256(openSink(temp))
             val counting = CountingSink(hashing)
             counting.use { BackupCodec.write(backup, it) }
-            // Verify the written file's bytes, size, and gzip header without decoding a second Backup graph on heap
+            // Verify the written file's bytes, size, and bounded gzip stream without decoding a second Backup graph on heap
             verifyWrittenBackup(temp, hashing.hash.toByteArray(), counting.bytesWritten)
             move(temp, file, replaceExisting)
         } finally {
@@ -185,42 +187,69 @@ class DesktopBackups(
 
     companion object {
         private const val VERIFY_CHUNK_BYTES = 64 * 1024
-        private const val GZIP_MIN_BYTES = 18L
-        private const val GZIP_ID1 = 0x1F
-        private const val GZIP_ID2 = 0x8B
 
-        internal fun verifyWrittenBackup(temp: File, expectedSha256: ByteArray, expectedBytes: Long) {
+        internal fun verifyWrittenBackup(
+            temp: File,
+            expectedSha256: ByteArray,
+            expectedBytes: Long,
+            maxDecodedBytes: Long = BackupCodec.MAX_DECODED_BYTES,
+        ) {
             val digest = MessageDigest.getInstance("SHA-256")
+            var compressedBytes = 0L
             val chunk = ByteArray(VERIFY_CHUNK_BYTES)
-            var total = 0L
-            var b0 = -1
-            var b1 = -1
-            temp.source().use { source ->
-                val buffer = Buffer()
-                while (true) {
-                    val read = source.read(buffer, chunk.size.toLong())
-                    if (read == -1L) break
-                    while (buffer.size > 0L) {
-                        val n = buffer.read(chunk, 0, chunk.size)
-                        if (n <= 0) break
-                        if (total == 0L) {
-                            if (n >= 1) b0 = chunk[0].toInt() and 0xFF
-                            if (n >= 2) b1 = chunk[1].toInt() and 0xFF
-                        } else if (total == 1L) {
-                            b1 = chunk[0].toInt() and 0xFF
+            temp.inputStream().use { raw ->
+                val counted = object : FilterInputStream(raw) {
+                    override fun read(): Int {
+                        val b = super.read()
+                        if (b >= 0) {
+                            digest.update(b.toByte())
+                            compressedBytes++
                         }
-                        digest.update(chunk, 0, n)
-                        total += n
+                        return b
+                    }
+
+                    override fun read(b: ByteArray, off: Int, len: Int): Int {
+                        val n = super.read(b, off, len)
+                        if (n > 0) {
+                            digest.update(b, off, n)
+                            compressedBytes += n
+                        }
+                        return n
+                    }
+
+                    override fun skip(n: Long): Long {
+                        if (n <= 0L) return 0L
+                        val scratch = ByteArray(minOf(n, 8192L).toInt())
+                        var remaining = n
+                        var skipped = 0L
+                        while (remaining > 0L) {
+                            val read = read(scratch, 0, minOf(remaining, scratch.size.toLong()).toInt())
+                            if (read < 0) break
+                            skipped += read
+                            remaining -= read
+                        }
+                        return skipped
+                    }
+                }
+                var decompressedBytes = 0L
+                GZIPInputStream(counted, VERIFY_CHUNK_BYTES).use { gzip ->
+                    while (true) {
+                        val n = gzip.read(chunk)
+                        if (n < 0) break
+                        decompressedBytes += n
+                        if (decompressedBytes > maxDecodedBytes) {
+                            throw IOException("Written backup verification failed for ${temp.name}: decompressed size exceeds $maxDecodedBytes bytes")
+                        }
+                    }
+                    // Drain any trailing bytes GZIPInputStream stopped before consuming so hash and byte count cover the whole file
+                    while (true) {
+                        val n = counted.read(chunk)
+                        if (n < 0) break
                     }
                 }
             }
-            if (total != expectedBytes ||
-                total < GZIP_MIN_BYTES ||
-                b0 != GZIP_ID1 ||
-                b1 != GZIP_ID2 ||
-                !MessageDigest.isEqual(digest.digest(), expectedSha256)
-            ) {
-                throw IOException("Written backup verification failed for ${temp.name} (expected $expectedBytes bytes, read $total bytes)")
+            if (compressedBytes != expectedBytes || !MessageDigest.isEqual(digest.digest(), expectedSha256)) {
+                throw IOException("Written backup verification failed for ${temp.name} (expected $expectedBytes bytes, read $compressedBytes bytes)")
             }
         }
         /**

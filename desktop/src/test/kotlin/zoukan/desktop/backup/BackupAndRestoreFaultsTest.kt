@@ -424,6 +424,32 @@ class BackupFaultsTest {
         val notGzip = File(temp, "plain.tmp").apply { writeBytes(ByteArray(64) { 0x42 }) }
         val plainSha = MessageDigest.getInstance("SHA-256").digest(notGzip.readBytes())
         shouldThrow<IOException> { DesktopBackups.verifyWrittenBackup(notGzip, plainSha, 64L) }
+
+        // Valid gzip header but truncated body (matching size & SHA-256) must fail
+        val truncatedBytes = bytes.copyOf(bytes.size / 2)
+        val truncatedFile = File(temp, "truncated.tachibk.tmp").apply { writeBytes(truncatedBytes) }
+        val truncatedSha = MessageDigest.getInstance("SHA-256").digest(truncatedBytes)
+        shouldThrow<IOException> { DesktopBackups.verifyWrittenBackup(truncatedFile, truncatedSha, truncatedBytes.size.toLong()) }
+
+        // Valid gzip header but corrupted body/trailer (matching size & SHA-256) must fail
+        val corruptBodyBytes = bytes.copyOf().also {
+            for (i in 16 until it.size) it[i] = it[i].toInt().xor(0xFF).toByte()
+        }
+        val corruptBodyFile = File(temp, "corrupt-body.tachibk.tmp").apply { writeBytes(corruptBodyBytes) }
+        val corruptBodySha = MessageDigest.getInstance("SHA-256").digest(corruptBodyBytes)
+        shouldThrow<IOException> { DesktopBackups.verifyWrittenBackup(corruptBodyFile, corruptBodySha, corruptBodyBytes.size.toLong()) }
+
+        // Decompressed payload exceeding maxDecodedBytes must be rejected
+        shouldThrow<IOException> {
+            DesktopBackups.verifyWrittenBackup(file, sha, bytes.size.toLong(), maxDecodedBytes = 1024L)
+        }
+
+        // Empty gzipped backup (0 uncompressed bytes) verifies cleanly
+        val emptyGz = File(temp, "empty-gz.tachibk.tmp")
+        emptyGz.outputStream().use { out -> java.util.zip.GZIPOutputStream(out).use { } }
+        val emptyBytes = emptyGz.readBytes()
+        val emptySha = MessageDigest.getInstance("SHA-256").digest(emptyBytes)
+        DesktopBackups.verifyWrittenBackup(emptyGz, emptySha, emptyBytes.size.toLong())
     }
 }
 
