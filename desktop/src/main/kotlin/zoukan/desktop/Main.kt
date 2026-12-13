@@ -12,6 +12,7 @@ import tachiyomi.data.DatabaseHandler
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import xyz.nulldev.androidcompat.io.sharedprefs.JavaSharedPreferences
 import xyz.nulldev.androidcompat.webkit.KcefWebViewProvider
 import zoukan.desktop.app.AppScope
 import zoukan.desktop.app.AppShutdown
@@ -26,11 +27,14 @@ import zoukan.desktop.browser.JcefRuntime
 import zoukan.desktop.db.DesktopDatabase
 import zoukan.desktop.db.DesktopSqliteDriver
 import zoukan.desktop.library.LibraryCommand
+import zoukan.desktop.network.PersistentCookieStore
 import zoukan.desktop.secrets.SecretStore
 import zoukan.desktop.ui.runZoukanApp
 import zoukan.extension.ApkConverter
 import zoukan.extension.DesktopExtensionManager
 import java.io.File
+import java.net.CookieHandler
+import java.net.CookieManager
 import kotlin.system.exitProcess
 
 private const val USAGE = """Zoukan desktop
@@ -330,7 +334,28 @@ private fun withDataFolderLock(
     command: String,
     hint: String = "Quit Zoukan and try again.",
     block: () -> Int,
-): Int = runWithDataFolderLock(acquire = { lockForDataFolder(command, hint) }, block = block)
+): Int = runWithDataFolderLock(
+    acquire = { lockForDataFolder(command, hint) },
+    closeDb = ::flushAndCloseCommandResources,
+    block = block,
+)
+
+private fun flushAndCloseCommandResources() {
+    runCatching { DesktopSqliteDriver.closeOpenConnections() }
+    runCatching { JavaSharedPreferences.flushPendingSaves() }
+    runCatching {
+        ((CookieHandler.getDefault() as? CookieManager)?.cookieStore as? PersistentCookieStore)?.close()
+    }
+    runCatching { BrowserWindow.disposeAllForQuit() }
+    runCatching {
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+            KcefWebViewProvider.disposePending()
+        } else {
+            javax.swing.SwingUtilities.invokeAndWait { KcefWebViewProvider.disposePending() }
+        }
+    }
+    runCatching { JcefRuntime.cleanProfileAtQuit() }
+}
 
 internal fun runWithDataFolderLock(
     acquire: () -> AutoCloseable?,

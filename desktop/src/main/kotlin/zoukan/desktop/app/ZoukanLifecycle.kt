@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
+import xyz.nulldev.androidcompat.io.sharedprefs.JavaSharedPreferences
 import xyz.nulldev.androidcompat.util.rethrowIfFatal
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
@@ -26,6 +27,7 @@ import kotlin.coroutines.EmptyCoroutineContext
 object ZoukanLifecycle : AutoCloseable {
     private val coordinator = LifecycleCoordinator(
         registerJvmHook = { hook -> Runtime.getRuntime().addShutdownHook(hook) },
+        beforeFinalHooks = { runCatching { JavaSharedPreferences.flushPendingSaves() } },
     )
 
     val appScope: CoroutineScope
@@ -66,6 +68,13 @@ object ZoukanLifecycle : AutoCloseable {
         coordinator.registerShutdownHook(name, block)
 
     /**
+     * Registers a fallback callback to run at the very end of [shutdown], after all normal
+     * shutdown hooks and preference flushes have completed.
+     */
+    internal fun registerFinalShutdownHook(name: String, block: () -> Unit): AutoCloseable =
+        coordinator.registerFinalShutdownHook(name, block)
+
+    /**
      * Cancels [serviceScope], [appScope], and all child scopes, then runs registered shutdown hooks
      * in reverse registration order with exception isolation. Safe to call more than once.
      */
@@ -83,6 +92,7 @@ object ZoukanLifecycle : AutoCloseable {
 
 internal class LifecycleCoordinator(
     private val registerJvmHook: (Thread) -> Unit,
+    private val beforeFinalHooks: () -> Unit = {},
 ) : AutoCloseable {
     private class HookEntry(
         val name: String,
@@ -105,6 +115,7 @@ internal class LifecycleCoordinator(
     private var shutDown = false
 
     private val hooks = mutableListOf<HookEntry>()
+    private val finalHooks = mutableListOf<HookEntry>()
 
     val appScope: CoroutineScope
         get() = currentAppScope
@@ -125,18 +136,24 @@ internal class LifecycleCoordinator(
         context: CoroutineContext = EmptyCoroutineContext,
     ): CoroutineScope = childScope(currentServiceScope, name, context)
 
-    fun registerShutdownHook(name: String, block: () -> Unit): AutoCloseable {
+    fun registerShutdownHook(name: String, block: () -> Unit): AutoCloseable =
+        registerHook(hooks, name, block)
+
+    fun registerFinalShutdownHook(name: String, block: () -> Unit): AutoCloseable =
+        registerHook(finalHooks, name, block)
+
+    private fun registerHook(target: MutableList<HookEntry>, name: String, block: () -> Unit): AutoCloseable {
         if (shutDown) return AutoCloseable { }
         ensureJvmHookRegistered()
         val entry = HookEntry(name, block)
         synchronized(lock) {
             if (shutDown) return AutoCloseable { }
-            hooks += entry
+            target += entry
         }
         return AutoCloseable {
             if (entry.cancelled.compareAndSet(false, true)) {
                 synchronized(lock) {
-                    hooks.remove(entry)
+                    target.remove(entry)
                 }
             }
         }
@@ -146,6 +163,7 @@ internal class LifecycleCoordinator(
         val appToCancel: CoroutineScope
         val serviceToCancel: CoroutineScope
         val snapshot: List<HookEntry>
+        val finalSnapshot: List<HookEntry>
         synchronized(lock) {
             if (shutDown) return
             shutDown = true
@@ -153,6 +171,8 @@ internal class LifecycleCoordinator(
             serviceToCancel = currentServiceScope
             snapshot = hooks.toList()
             hooks.clear()
+            finalSnapshot = finalHooks.toList()
+            finalHooks.clear()
         }
 
         val reason = CancellationException("ZoukanLifecycle shutdown")
@@ -160,15 +180,25 @@ internal class LifecycleCoordinator(
         appToCancel.cancel(reason)
 
         // Reverse registration (LIFO) order: later-acquired resources flush before earlier setup tears down.
-        for (entry in snapshot.asReversed()) {
+        runHookEntries(snapshot)
+        runHook("before-final-hooks", beforeFinalHooks)
+        runHookEntries(finalSnapshot)
+    }
+
+    private fun runHookEntries(entries: List<HookEntry>) {
+        for (entry in entries.asReversed()) {
             if (entry.cancelled.get()) continue
-            try {
-                entry.block()
-            } catch (e: Throwable) {
-                e.rethrowIfFatal()
-                runCatching {
-                    logcat(LogPriority.WARN, e) { "Shutdown hook '${entry.name}' failed" }
-                }
+            runHook(entry.name, entry.block)
+        }
+    }
+
+    private fun runHook(name: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Throwable) {
+            e.rethrowIfFatal()
+            runCatching {
+                logcat(LogPriority.WARN, e) { "Shutdown hook '$name' failed" }
             }
         }
     }
@@ -183,6 +213,8 @@ internal class LifecycleCoordinator(
             oldService = currentServiceScope
             hooks.forEach { it.cancelled.set(true) }
             hooks.clear()
+            finalHooks.forEach { it.cancelled.set(true) }
+            finalHooks.clear()
             currentAppScope = createRootScope("app-scope")
             currentServiceScope = createRootScope("service-scope")
             shutDown = false
@@ -192,7 +224,7 @@ internal class LifecycleCoordinator(
         oldApp.cancel(reason)
     }
 
-    fun activeHookCount(): Int = synchronized(lock) { hooks.size }
+    fun activeHookCount(): Int = synchronized(lock) { hooks.size + finalHooks.size }
 
     fun hasRegisteredJvmHook(): Boolean = jvmHookInstalled.get()
 

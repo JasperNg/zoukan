@@ -159,6 +159,22 @@ class SingleInstanceTest {
     }
 
     @Test
+    fun `ZoukanLifecycle shutdown runs normal flush hooks before releasing SingleInstance regardless of registration order`() {
+        val portDuringEarlyHook = java.util.concurrent.atomic.AtomicBoolean(false)
+        ZoukanLifecycle.registerShutdownHook("early-flush") {
+            portDuringEarlyHook.set(File(root, "zoukan.port").isFile)
+        }
+        val first = SingleInstance.acquire(root) {}
+        first.shouldBeInstanceOf<SingleInstance.Result.Acquired>()
+
+        ZoukanLifecycle.shutdown()
+
+        portDuringEarlyHook.get() shouldBe true
+        File(root, "zoukan.port").exists() shouldBe false
+        ZoukanLifecycle.activeHookCount() shouldBe 0
+    }
+
+    @Test
     fun `a lock held by another process is held`(@TempDir scratch: File) {
         // Another process holding the lock makes tryLock return null rather than throw: start a
         // second JVM that takes it like a running Zoukan, then try from this one

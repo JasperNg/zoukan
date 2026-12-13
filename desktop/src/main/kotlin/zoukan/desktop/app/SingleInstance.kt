@@ -35,7 +35,8 @@ class SingleInstance private constructor(
 
     init {
         held += this
-        shutdownHook = ZoukanLifecycle.registerShutdownHook("zoukan-single-instance") { close() }
+        // Fallback if the process exits without AppShutdown releasing the lock after flushes
+        shutdownHook = ZoukanLifecycle.registerFinalShutdownHook("zoukan-single-instance") { close() }
     }
 
     override fun close() {

@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -30,6 +31,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.AfterEach
@@ -488,6 +490,24 @@ class ZoukanLifecycleTest {
     }
 
     @Test
+    fun `shutdown runs normal hooks and beforeFinalHooks before final fallback hooks regardless of registration order`() {
+        val order = mutableListOf<String>()
+        val coordinator = LifecycleCoordinator(
+            registerJvmHook = {},
+            beforeFinalHooks = { order += "flush-prefs" },
+        )
+
+        coordinator.registerShutdownHook("early") { order += "early" }
+        coordinator.registerFinalShutdownHook("single-instance") { order += "single-instance" }
+        coordinator.registerShutdownHook("late") { order += "late" }
+
+        coordinator.shutdown()
+
+        order shouldContainExactly listOf("late", "early", "flush-prefs", "single-instance")
+        coordinator.activeHookCount() shouldBe 0
+    }
+
+    @Test
     fun `AppScope and ServiceScope delegate to ZoukanLifecycle and refresh across reset`() {
         val initialApp = AppScope
         val initialService = ServiceScope
@@ -689,5 +709,106 @@ class ShutdownOrderTest {
 
         databaseEntered.get() shouldBe true
         appScope.cancel()
+    }
+
+    @Test
+    fun `databaseIdle receives the remaining budget when background work finishes quickly`() = runBlocking<Unit> {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val jobs = mockk<BackgroundJobs>(relaxed = true)
+        val updater = mockk<LibraryUpdater>(relaxed = true)
+        val downloads = mockk<DownloadManager>(relaxed = true)
+        val dbCompleted = AtomicBoolean(false)
+
+        // With timeoutMs = 4_000, the old 2/5 cap gave databaseIdle only 1_600ms even when work took 0ms.
+        withTimeout(10_000) {
+            AppShutdown.run(
+                jobs,
+                updater,
+                downloads,
+                appScope,
+                databaseIdle = {
+                    delay(2_200)
+                    dbCompleted.set(true)
+                },
+                timeoutMs = 4_000,
+            )
+        }
+
+        dbCompleted.get() shouldBe true
+        appScope.cancel()
+    }
+
+    @Test
+    fun `timed-out AppScope work finishes cancellation cleanup before databaseIdle starts`() = runBlocking<Unit> {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val cleanupFinished = AtomicBoolean(false)
+        val sawCleanupInDatabaseIdle = AtomicBoolean(false)
+        appScope.launch {
+            try {
+                awaitCancellation()
+            } finally {
+                withContext(NonCancellable) {
+                    delay(50)
+                    cleanupFinished.set(true)
+                }
+            }
+        }
+        val jobs = mockk<BackgroundJobs>(relaxed = true)
+        val updater = mockk<LibraryUpdater>(relaxed = true)
+        val downloads = mockk<DownloadManager>(relaxed = true)
+
+        withTimeout(10_000) {
+            AppShutdown.run(
+                jobs,
+                updater,
+                downloads,
+                appScope,
+                databaseIdle = { sawCleanupInDatabaseIdle.set(cleanupFinished.get()) },
+                timeoutMs = 200,
+            )
+        }
+
+        sawCleanupInDatabaseIdle.get() shouldBe true
+        appScope.cancel()
+    }
+
+    @Test
+    fun `flushProcessStateAndReleaseLocks flushes DB, prefs, cookies, and browsers before releasing SingleInstance`(
+        @TempDir lockDir: File,
+    ) {
+        val acquired = SingleInstance.acquire(lockDir) {}
+        acquired.shouldBeInstanceOf<SingleInstance.Result.Acquired>()
+        val portFile = File(lockDir, "zoukan.port")
+        val events = mutableListOf<String>()
+        try {
+            AppShutdown.flushProcessStateAndReleaseLocks(
+                closeOpenDb = {
+                    portFile.isFile shouldBe true
+                    events += "db"
+                },
+                flushPrefs = {
+                    portFile.isFile shouldBe true
+                    events += "prefs"
+                },
+                flushCookies = {
+                    portFile.isFile shouldBe true
+                    events += "cookies"
+                },
+                flushBrowsers = {
+                    portFile.isFile shouldBe true
+                    events += "browsers"
+                },
+            )
+
+            events shouldContainExactly listOf("db", "prefs", "cookies", "browsers")
+            portFile.exists() shouldBe false
+            ZoukanLifecycle.activeHookCount() shouldBe 0
+            val reacquired = SingleInstance.acquire(lockDir) {}
+            reacquired.shouldBeInstanceOf<SingleInstance.Result.Acquired>()
+            reacquired.instance.close()
+        } finally {
+            SingleInstance.closeAll()
+            ZoukanLifecycle.reset()
+        }
     }
 }
