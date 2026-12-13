@@ -10,6 +10,8 @@ import exh.source.MERGED_SOURCE_ID
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import mihon.domain.extension.interactor.AddExtensionStore
 import mihon.domain.extension.interactor.GetExtensionStores
 import mihon.domain.extension.interactor.RemoveExtensionStore
@@ -80,6 +82,8 @@ class BrowseScreenModel(
         val showNsfw: Boolean = true,
         val stores: List<ExtensionStore> = emptyList(),
         // ZOUKAN -->
+        val storeUrl: String = "",
+        val addingStore: Boolean = false,
         /** The Sources list as Android's GetEnabledSources groups it: pinned, last used, categories, languages */
         val sections: List<Pair<String, List<CatalogueSource>>> = emptyList(),
         /** Every source, hidden ones too, for the sources filter */
@@ -317,12 +321,20 @@ class BrowseScreenModel(
         }
     }
 
+    private val extensionPermits = Semaphore(3)
+
     private fun busy(pkg: String, block: suspend () -> Unit) {
-        if (pkg in state.value.busy) return
-        mutableState.update { it.copy(busy = it.busy + pkg) }
+        var added = false
+        mutableState.update { s ->
+            added = pkg !in s.busy
+            if (added) s.copy(busy = s.busy + pkg) else s
+        }
+        if (!added) return
         screenModelScope.launch {
             try {
-                block()
+                extensionPermits.withPermit {
+                    block()
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -375,14 +387,32 @@ class BrowseScreenModel(
         }
     }
 
-    fun addStore(url: String) {
-        screenModelScope.launchReporting({ localized(DMR.strings.could_not_add_the_store) }) {
-            addStore.invoke(url.trim())
-                .onSuccess {
-                    Toasts.show(localized(DMR.strings.store_added))
-                    refreshAvailable()
-                }
-                .onFailure { Toasts.error(localized(DMR.strings.could_not_add_the_store), it) }
+    fun setStoreUrl(url: String) = mutableState.update { it.copy(storeUrl = url) }
+
+    fun addStore(url: String = state.value.storeUrl, onSuccess: () -> Unit = {}) {
+        if (url.isBlank()) return
+        var started = false
+        mutableState.update { s ->
+            started = !s.addingStore
+            if (started) s.copy(addingStore = true) else s
+        }
+        if (!started) return
+        screenModelScope.launchReporting(
+            { localized(DMR.strings.could_not_add_the_store) },
+            onError = { mutableState.update { it.copy(addingStore = false) } },
+        ) {
+            try {
+                addStore.invoke(url.trim())
+                    .onSuccess {
+                        Toasts.show(localized(DMR.strings.store_added))
+                        mutableState.update { if (it.storeUrl == url) it.copy(storeUrl = "") else it }
+                        onSuccess()
+                        refreshAvailable()
+                    }
+                    .onFailure { Toasts.error(localized(DMR.strings.could_not_add_the_store), it) }
+            } finally {
+                mutableState.update { it.copy(addingStore = false) }
+            }
         }
     }
 

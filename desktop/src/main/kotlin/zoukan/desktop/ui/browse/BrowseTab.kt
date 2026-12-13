@@ -51,7 +51,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -622,7 +626,6 @@ private fun ExtensionRow(
 
 @Composable
 internal fun StoresList(state: BrowseScreenModel.State, model: BrowseScreenModel) {
-    var url by remember { mutableStateOf("") }
     // ZOUKAN -->
     // Removing a store hides its extensions from Available and from updates, so it asks first
     var confirmRemoveStore by remember { mutableStateOf<ExtensionStore?>(null) }
@@ -645,19 +648,29 @@ internal fun StoresList(state: BrowseScreenModel.State, model: BrowseScreenModel
             )
         }
         item {
+            val submit = {
+                if (state.storeUrl.isNotBlank() && !state.addingStore) model.addStore(state.storeUrl)
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
+                    value = state.storeUrl,
+                    onValueChange = model::setStoreUrl,
                     placeholder = { Text(localized(DMR.strings.store_url_placeholder)) },
                     singleLine = true,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+                            submit()
+                            true
+                        } else {
+                            false
+                        }
+                    },
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = {
-                    model.addStore(url)
-                    url = ""
-                }, enabled = url.isNotBlank()) { Text(localized(MR.strings.action_add)) }
+                Button(
+                    onClick = submit,
+                    enabled = state.storeUrl.isNotBlank() && !state.addingStore,
+                ) { Text(localized(MR.strings.action_add)) }
             }
         }
         items(state.stores, key = { it.indexUrl }) { store ->
