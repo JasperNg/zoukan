@@ -3,6 +3,10 @@ package zoukan.desktop.ui.common
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
@@ -31,6 +35,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -70,6 +75,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.interactor.SetMangaCategories
 import tachiyomi.domain.category.model.Category
@@ -91,9 +97,11 @@ import zoukan.i18n.desktop.clear_selection
 import zoukan.i18n.desktop.invert_selection
 import zoukan.i18n.desktop.more_actions
 import zoukan.i18n.desktop.selected
+import java.awt.image.BufferedImage
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import javax.imageio.ImageIO
 
 /**
  * Tests for shared UI controls, snackbar messages/insets, accessibility semantics, scroll thumb
@@ -599,6 +607,48 @@ class CommonUiControlsAndSelectionTest {
             onNodeWithTag("outside").performKeyInput { pressKey(Key.Escape) }
             waitForIdle()
             parentEscapes shouldBe 1
+        }
+    }
+
+    @Nested
+    inner class CoverImageRendering {
+
+        @TempDir
+        lateinit var dir: File
+
+        @BeforeEach
+        fun setUp() {
+            Images.init(File(dir, "covers"))
+        }
+
+        @Test
+        fun `CoverImage supports intrinsic size queries, shows error when failing, and clears it on load`() = runDesktopComposeUiTest {
+            val imageFile = File(dir, "cover.png").apply {
+                ImageIO.write(BufferedImage(4, 4, BufferedImage.TYPE_INT_RGB), "png", this)
+            }
+            var cover by mutableStateOf<Cover?>(null)
+            var loadedSize by mutableStateOf<Pair<Int, Int>?>(null)
+
+            setContent {
+                Row(Modifier.height(IntrinsicSize.Min)) {
+                    CoverImage(
+                        cover = cover,
+                        modifier = Modifier.height(18.dp).aspectRatio(1f),
+                        onLoaded = { w, h -> loadedSize = w to h },
+                    )
+                }
+            }
+
+            waitUntil(timeoutMillis = 5_000) {
+                onAllNodesWithTag("cover-error", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            loadedSize shouldBe null
+
+            runOnUiThread { cover = Cover(imageFile.toURI().toString(), 0) }
+            waitUntil(timeoutMillis = 5_000) {
+                loadedSize == (4 to 4) &&
+                    onAllNodesWithTag("cover-error", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+            }
         }
     }
 }

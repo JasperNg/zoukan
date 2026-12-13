@@ -1,15 +1,20 @@
 package zoukan.desktop.ui.common
 
 import coil3.memory.MemoryCache
+import coil3.request.Options
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -21,18 +26,25 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.extension.RegisterExtension
 import org.junit.jupiter.api.io.TempDir
+import tachiyomi.domain.manga.interactor.GetCustomMangaInfo
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.manga.model.MangaCover
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addSingleton
 import zoukan.desktop.download.CbzPassword
 import zoukan.desktop.manga.CustomCovers
 import zoukan.desktop.secrets.EncryptedFiles
 import zoukan.desktop.secrets.FileCipher
 import zoukan.desktop.secrets.SecretStore
+import zoukan.desktop.testing.FreshInjekt
 import zoukan.desktop.testing.fakes.FailingSecretStore
 import zoukan.desktop.testing.fakes.MemorySecretStore
 import zoukan.i18n.desktop.not_an_image
 import java.io.File
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
@@ -46,6 +58,10 @@ class CoverStorageAndSecurityTest {
     @Nested
     inner class CoverEncryption {
 
+        @JvmField
+        @RegisterExtension
+        val injekt = FreshInjekt()
+
         @TempDir
         lateinit var dir: File
 
@@ -55,6 +71,7 @@ class CoverStorageAndSecurityTest {
 
         @BeforeEach
         fun setUp() {
+            Injekt.addSingleton(mockk<GetCustomMangaInfo> { every { this@mockk.get(any()) } returns null })
             covers = File(dir, "cache/covers")
             Images.init(covers, File(dir, "cache/images"), cipher)
         }
@@ -269,6 +286,66 @@ class CoverStorageAndSecurityTest {
             policyAfter(coil3.request.CachePolicy.READ_ONLY) shouldBe coil3.request.CachePolicy.READ_ONLY
             incognito = false
             policyAfter(coil3.request.CachePolicy.ENABLED) shouldBe coil3.request.CachePolicy.ENABLED
+        }
+
+        @Test
+        fun `Cover of defers custom cover lookup to Dispatchers IO and preserves coverLastModified invalidation`() {
+            val customBytes = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 9, 8, 7)
+            val fallbackBytes = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 1, 2, 3)
+            CustomCovers.save(101L, customBytes)
+
+            val favWithUrl = Manga.create().copy(
+                id = 101L,
+                source = 42L,
+                favorite = true,
+                ogThumbnailUrl = "https://covers.example/101.png",
+                coverLastModified = 10L,
+            )
+            // Also cache a different image at the remote URL hash so we prove custom cover wins off-thread
+            File(covers, Images.hash("42:https://covers.example/101.png")).writeBytes(cipher.encode(fallbackBytes))
+
+            val cover101 = Cover.of(favWithUrl)!!
+            cover101.url shouldBe "https://covers.example/101.png"
+            cover101.customMangaId shouldBe 101L
+            cover101.version shouldBe 10L
+
+            val caller = Executors.newSingleThreadExecutor { r -> Thread(r, "ui-test-caller") }.asCoroutineDispatcher()
+            try {
+                val resolvedThread = runBlocking(caller) {
+                    val bytes = Images.coverBytes(cover101, covers)
+                    bytes shouldBe customBytes
+                    withContext(kotlinx.coroutines.Dispatchers.IO) { Thread.currentThread().name }
+                }
+                resolvedThread shouldNotBe "ui-test-caller"
+            } finally {
+                caller.close()
+            }
+
+            // Favorite manga with no thumbnailUrl still resolves its custom cover
+            val favNoUrl = favWithUrl.copy(ogThumbnailUrl = null)
+            runBlocking { Images.coverBytes(Cover.of(favNoUrl)!!, covers) } shouldBe customBytes
+
+            // Favorite manga with neither thumbnailUrl nor custom cover fails cleanly when fetched
+            val favMissing = favNoUrl.copy(id = 202L)
+            assertThrows<java.io.IOException> { runBlocking { Images.coverBytes(Cover.of(favMissing)!!, covers) } }
+
+            // Non-favorite ignores custom cover files and returns null when thumbnailUrl is blank
+            val nonFav = favWithUrl.copy(favorite = false)
+            Cover.of(nonFav)!!.customMangaId shouldBe null
+            runBlocking { Images.coverBytes(Cover.of(nonFav)!!, covers) } shouldBe fallbackBytes
+            Cover.of(nonFav.copy(ogThumbnailUrl = " ")) shouldBe null
+
+            // MangaCover overload matches and CoverKeyer invalidates on coverLastModified changes
+            val mangaCover = MangaCover(
+                mangaId = 101L,
+                sourceId = 42L,
+                isMangaFavorite = true,
+                ogUrl = "https://covers.example/101.png",
+                lastModified = 11L,
+            )
+            val keyer = CoverKeyer()
+            val options = Options(coil3.PlatformContext.INSTANCE)
+            keyer.key(cover101, options) shouldNotBe keyer.key(Cover.of(mangaCover)!!, options)
         }
 
         @Test

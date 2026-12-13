@@ -30,6 +30,10 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,7 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
-import coil3.compose.SubcomposeAsyncImage
+import coil3.compose.AsyncImage
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_webview_back
 import zoukan.desktop.compat.localized
@@ -59,20 +63,27 @@ fun CoverImage(
     contentScale: ContentScale = ContentScale.Crop,
     onLoaded: ((width: Int, height: Int) -> Unit)? = null,
 ) {
-    SubcomposeAsyncImage(
-        model = cover,
-        imageLoader = Images.loader,
-        contentDescription = null,
-        contentScale = contentScale,
-        onSuccess = onLoaded?.let { { state -> it(state.result.image.width, state.result.image.height) } },
-        modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
-        loading = { Box(Modifier.fillMaxSize()) },
-        error = {
-            Box(Modifier.fillMaxSize().testTag("cover-error"), contentAlignment = Alignment.Center) {
+    var failed by remember(cover) { mutableStateOf(false) }
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
+        AsyncImage(
+            model = cover,
+            imageLoader = Images.loader,
+            contentDescription = null,
+            contentScale = contentScale,
+            onLoading = { failed = false },
+            onSuccess = { state ->
+                failed = false
+                onLoaded?.invoke(state.result.image.width, state.result.image.height)
+            },
+            onError = { failed = true },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (failed) {
+            Box(Modifier.matchParentSize().testTag("cover-error"), contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.BrokenImage, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-        },
-    )
+        }
+    }
 }
 
 /** A grid cell: cover with the title over a gradient, and optional badges. */

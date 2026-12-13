@@ -50,6 +50,7 @@ import zoukan.desktop.secrets.EncryptedFiles
 import zoukan.desktop.security.Incognito
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.is_missing
+import zoukan.i18n.desktop.the_entry_has_no_cover
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -58,21 +59,48 @@ import java.security.MessageDigest
 
 /**
  * A cover image, fetched with its source's client and headers (Referer and the like). [version]
- * changes when the image behind the same address changes (a custom cover was set).
+ * changes when the image behind the same address changes (a custom cover was set). When
+ * [customMangaId] is set, [Images.coverBytes] checks for a custom cover file off the UI thread
+ * before falling back to [url].
  */
-data class Cover(val url: String, val sourceId: Long, val version: Long = 0) {
+data class Cover(
+    val url: String,
+    val sourceId: Long,
+    val version: Long = 0,
+    val customMangaId: Long? = null,
+) {
     companion object {
-        fun of(manga: Manga): Cover? = custom(manga.id, manga.favorite, manga.coverLastModified)
-            ?: manga.thumbnailUrl?.takeIf { it.isNotBlank() }?.let { Cover(it, manga.source, manga.coverLastModified) }
+        fun of(manga: Manga): Cover? = of(
+            mangaId = manga.id,
+            favorite = manga.favorite,
+            url = manga.thumbnailUrl,
+            sourceId = manga.source,
+            version = manga.coverLastModified,
+        )
 
-        fun of(cover: MangaCover): Cover? = custom(cover.mangaId, cover.isMangaFavorite, cover.lastModified)
-            ?: cover.url?.takeIf { it.isNotBlank() }?.let { Cover(it, cover.sourceId, cover.lastModified) }
+        fun of(cover: MangaCover): Cover? = of(
+            mangaId = cover.mangaId,
+            favorite = cover.isMangaFavorite,
+            url = cover.url,
+            sourceId = cover.sourceId,
+            version = cover.lastModified,
+        )
 
-        /** A library entry's custom cover, as Android keeps them: covers/custom/<md5 of the id>. */
-        private fun custom(mangaId: Long, favorite: Boolean, version: Long): Cover? {
-            if (!favorite) return null
-            val file = CustomCovers.file(mangaId).takeIf { it.isFile } ?: return null
-            return Cover(file.toURI().toString(), -1, version)
+        private fun of(
+            mangaId: Long,
+            favorite: Boolean,
+            url: String?,
+            sourceId: Long,
+            version: Long,
+        ): Cover? {
+            val cleanUrl = url?.takeIf { it.isNotBlank() }.orEmpty()
+            if (!favorite && cleanUrl.isEmpty()) return null
+            return Cover(
+                url = cleanUrl,
+                sourceId = sourceId,
+                version = version,
+                customMangaId = mangaId.takeIf { favorite },
+            )
         }
     }
 }
@@ -264,6 +292,14 @@ object Images {
     suspend fun coverBytes(cover: Cover): ByteArray = coverBytes(cover, coverDir)
 
     internal suspend fun coverBytes(cover: Cover, dir: File): ByteArray = withContext(Dispatchers.IO) {
+        // Custom covers are resolved off the UI thread so Cover.of avoids MD5 and stat calls during composition
+        val customFile = cover.customMangaId?.let(CustomCovers::file)?.takeIf(File::isFile)
+        if (customFile != null) {
+            return@withContext CustomCovers.read(customFile)
+        }
+        if (cover.url.isBlank()) {
+            throw IOException(localized(DMR.strings.the_entry_has_no_cover))
+        }
         // Custom covers and the local source's covers are files
         if (cover.url.startsWith("file:")) {
             val local = File(java.net.URI(cover.url))
@@ -381,8 +417,8 @@ internal class IncognitoDiskCacheInterceptor(private val incognito: () -> Boolea
     }
 }
 
-private class CoverKeyer : Keyer<Cover> {
-    override fun key(data: Cover, options: Options) = "${data.sourceId}:${data.url}:${data.version}"
+internal class CoverKeyer : Keyer<Cover> {
+    override fun key(data: Cover, options: Options) = "${data.sourceId}:${data.url}:${data.version}:${data.customMangaId ?: -1L}"
 }
 
 private class CoverFetcher(
