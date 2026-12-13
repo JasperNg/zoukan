@@ -1,24 +1,33 @@
 package zoukan.desktop.ui.settings
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import io.kotest.matchers.shouldBe
@@ -51,10 +60,12 @@ import zoukan.desktop.ui.common.LazyColumn
 import zoukan.desktop.ui.e2eEffectContext
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.download_password_change_warning
+import zoukan.i18n.desktop.hide_value
 import zoukan.i18n.desktop.license_apache_2
 import zoukan.i18n.desktop.license_mpl_2
 import zoukan.i18n.desktop.licenses_notice
 import zoukan.i18n.desktop.passwords_do_not_match
+import zoukan.i18n.desktop.show_value
 import zoukan.i18n.desktop.source_code
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -295,6 +306,44 @@ class DownloadPasswordDialogTest {
         store.reads.get() shouldBe 1
         store.attempts.get() shouldBe 1
         store.callThreads.all { it !== uiThread } shouldBe true
+    }
+
+    @Test
+    fun `password fields toggle visibility, advance focus on Enter, and submit from repeat field`() = runDesktopComposeUiTest {
+        showDialog()
+        waitForIdle()
+
+        // First field starts focused and masked, and eye toggle reveals and re-masks it
+        onNodeWithTag("download-password").assertIsFocused()
+        onNodeWithTag("download-password").assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        onAllNodesWithContentDescription(localized(DMR.strings.show_value))[0].performClick()
+        waitForIdle()
+        onNodeWithContentDescription(localized(DMR.strings.hide_value)).assertExists()
+        onNodeWithContentDescription(localized(DMR.strings.hide_value)).performClick()
+        waitForIdle()
+        onAllNodesWithContentDescription(localized(DMR.strings.show_value)).fetchSemanticsNodes().size shouldBe 2
+
+        // Pressing Enter while the visibility toggle is focused toggles visibility instead of advancing/submitting
+        onAllNodesWithContentDescription(localized(DMR.strings.show_value))[0].performSemanticsAction(SemanticsActions.RequestFocus)
+        waitForIdle()
+        onAllNodesWithContentDescription(localized(DMR.strings.show_value))[0].assertIsFocused()
+        onAllNodesWithContentDescription(localized(DMR.strings.show_value))[0].performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+        onNodeWithContentDescription(localized(DMR.strings.hide_value)).assertExists()
+        onNodeWithContentDescription(localized(DMR.strings.hide_value)).performClick()
+        waitForIdle()
+        onAllNodesWithContentDescription(localized(DMR.strings.show_value)).fetchSemanticsNodes().size shouldBe 2
+
+        // Enter in first field advances focus to repeat field; Enter in repeat submits
+        onNodeWithTag("download-password").performTextInput("old-pass")
+        onNodeWithTag("download-password").performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+        onNodeWithTag("download-password-repeat").assertIsFocused()
+
+        onNodeWithTag("download-password-repeat").performTextInput("old-pass")
+        onNodeWithTag("download-password-repeat").performKeyInput { pressKey(Key.Enter) }
+        waitUntil(timeoutMillis = 5_000) { dismissed }
+        dismissed shouldBe true
     }
 }
 

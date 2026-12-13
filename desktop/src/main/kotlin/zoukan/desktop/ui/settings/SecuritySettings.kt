@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -20,7 +22,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
@@ -192,58 +197,99 @@ private fun PasswordDialog(controller: SecuritySettingsController, onDismiss: ()
     val hasPassword = hasPasswordState == true
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val currentFocus = remember { FocusRequester() }
+    val passwordFocus = remember { FocusRequester() }
+    val repeatFocus = remember { FocusRequester() }
+
+    fun submitSave() {
+        if (hasPasswordState == null || busy) return
+        val validationError = controller.validateNewPassword(password, repeat)
+        if (validationError != null) {
+            error = validationError
+            return
+        }
+        error = null
+        busy = true
+        val check = hasPassword
+        val currentPassword = current
+        val newPassword = password
+        val repeatPassword = repeat
+        scope.launch {
+            // finally: a fatal error going on from the call still frees the buttons
+            try {
+                when (val result = controller.savePassword(check, currentPassword, newPassword, repeatPassword)) {
+                    SecuritySettingsController.PasswordActionResult.Saved -> {
+                        Toasts.show(localized(DMR.strings.password_set))
+                        onDismiss()
+                    }
+                    SecuritySettingsController.PasswordActionResult.WrongCurrentPassword ->
+                        error = localized(DMR.strings.the_current_password_is_wrong)
+                    is SecuritySettingsController.PasswordActionResult.ValidationError ->
+                        error = result.message
+                    is SecuritySettingsController.PasswordActionResult.SecretStoreError ->
+                        error = result.message
+                    SecuritySettingsController.PasswordActionResult.Removed -> Unit
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(if (hasPassword) localized(DMR.strings.change_the_password) else localized(DMR.strings.set_a_password)) },
         text = {
+            LaunchedEffect(hasPasswordState) {
+                when (hasPasswordState) {
+                    true -> runCatching { currentFocus.requestFocus() }
+                    false -> runCatching { passwordFocus.requestFocus() }
+                    null -> Unit
+                }
+            }
             Column {
                 Text(
                     localized(DMR.strings.zoukan_asks_for_it_to_unlock),
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (hasPassword) {
-                    OutlinedTextField(current, { current = it }, label = { Text(localized(DMR.strings.current_password)) }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                    DialogSecretField(
+                        value = current,
+                        onValueChange = { current = it },
+                        enabled = !busy,
+                        label = { Text(localized(DMR.strings.current_password)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { runCatching { passwordFocus.requestFocus() } }),
+                        modifier = Modifier.focusRequester(currentFocus),
+                        onEnter = { runCatching { passwordFocus.requestFocus() } },
+                    )
                 }
-                OutlinedTextField(password, { password = it }, label = { Text(localized(DMR.strings.new_password)) }, singleLine = true, visualTransformation = PasswordVisualTransformation())
-                OutlinedTextField(repeat, { repeat = it }, label = { Text(localized(DMR.strings.repeat_it)) }, singleLine = true, visualTransformation = PasswordVisualTransformation())
+                DialogSecretField(
+                    value = password,
+                    onValueChange = { password = it },
+                    enabled = !busy,
+                    label = { Text(localized(DMR.strings.new_password)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { runCatching { repeatFocus.requestFocus() } }),
+                    modifier = Modifier.focusRequester(passwordFocus),
+                    onEnter = { runCatching { repeatFocus.requestFocus() } },
+                )
+                DialogSecretField(
+                    value = repeat,
+                    onValueChange = { repeat = it },
+                    enabled = !busy,
+                    label = { Text(localized(DMR.strings.repeat_it)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitSave() }),
+                    modifier = Modifier.focusRequester(repeatFocus),
+                    onEnter = { if (hasPasswordState != null) submitSave() },
+                )
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = {
-                    val validationError = controller.validateNewPassword(password, repeat)
-                    if (validationError != null) {
-                        error = validationError
-                        return@TextButton
-                    }
-                    error = null
-                    busy = true
-                    val check = hasPassword
-                    val currentPassword = current
-                    val newPassword = password
-                    val repeatPassword = repeat
-                    scope.launch {
-                        // finally: a fatal error going on from the call still frees the buttons
-                        try {
-                            when (val result = controller.savePassword(check, currentPassword, newPassword, repeatPassword)) {
-                                SecuritySettingsController.PasswordActionResult.Saved -> {
-                                    Toasts.show(localized(DMR.strings.password_set))
-                                    onDismiss()
-                                }
-                                SecuritySettingsController.PasswordActionResult.WrongCurrentPassword ->
-                                    error = localized(DMR.strings.the_current_password_is_wrong)
-                                is SecuritySettingsController.PasswordActionResult.ValidationError ->
-                                    error = result.message
-                                is SecuritySettingsController.PasswordActionResult.SecretStoreError ->
-                                    error = result.message
-                                SecuritySettingsController.PasswordActionResult.Removed -> Unit
-                            }
-                        } finally {
-                            busy = false
-                        }
-                    }
-                },
+                onClick = ::submitSave,
                 enabled = hasPasswordState != null && !busy,
             ) { Text(localized(MR.strings.action_save)) }
         },
@@ -272,7 +318,7 @@ private fun PasswordDialog(controller: SecuritySettingsController, onDismiss: ()
                         enabled = !busy,
                     ) { Text(localized(DMR.strings.remove_the_lock)) }
                 }
-                TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) }
+                TextButton(onClick = onDismiss, enabled = !busy) { Text(localized(MR.strings.action_cancel)) }
             }
         },
     )

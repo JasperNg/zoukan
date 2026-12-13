@@ -4,17 +4,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import cafe.adriel.voyager.core.model.screenModelScope
 import cafe.adriel.voyager.core.screen.Screen
@@ -100,6 +108,7 @@ import zoukan.i18n.desktop.data_folder_pending_portable
 import zoukan.i18n.desktop.data_folder_portable_active
 import zoukan.i18n.desktop.data_folder_portable_note
 import zoukan.i18n.desktop.data_folder_secret_store_note
+import zoukan.i18n.desktop.hide_value
 import zoukan.i18n.desktop.open_the_data_folder
 import zoukan.i18n.desktop.plain_http_refused
 import zoukan.i18n.desktop.replace
@@ -107,6 +116,7 @@ import zoukan.i18n.desktop.replace_server_library
 import zoukan.i18n.desktop.replace_server_library_warning
 import zoukan.i18n.desktop.reset_sync_time_warning
 import zoukan.i18n.desktop.reset_the_last_sync_time
+import zoukan.i18n.desktop.show_value
 import zoukan.i18n.desktop.storage_change_warning
 import zoukan.i18n.desktop.storage_folder_has_downloads
 import zoukan.i18n.desktop.storage_folder_may_be_synced
@@ -883,6 +893,32 @@ class SyncSettingsValidationTest {
         onNodeWithText(localized(MR.strings.action_save)).performClick()
         waitForIdle()
         preference.get() shouldBe "https://example.com/dav"
+    }
+
+    @Test
+    fun `secret TextDialog focuses input, toggles visibility, and saves on Enter`() = runDesktopComposeUiTest {
+        val store = DesktopPreferenceStore(JavaSharedPreferences("sync_secret_test_${System.nanoTime()}"))
+        val preference = store.getString("token", "")
+        var dismissed = false
+        setContent { TextDialog("API key", preference, secret = true) { dismissed = true } }
+        waitForIdle()
+
+        onNode(hasSetTextAction()).assertIsFocused()
+        onNode(hasSetTextAction()).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+        onNodeWithContentDescription(localized(DMR.strings.show_value)).performClick()
+        waitForIdle()
+        onNodeWithContentDescription(localized(DMR.strings.hide_value)).assertExists()
+        onNodeWithContentDescription(localized(DMR.strings.hide_value)).performClick()
+        waitForIdle()
+        onNodeWithContentDescription(localized(DMR.strings.show_value)).assertExists()
+        onNode(hasSetTextAction()).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+
+        onNode(hasSetTextAction()).performTextInput("secret-token")
+        onNode(hasSetTextAction()).performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+
+        dismissed shouldBe true
+        preference.get() shouldBe "secret-token"
     }
 }
 

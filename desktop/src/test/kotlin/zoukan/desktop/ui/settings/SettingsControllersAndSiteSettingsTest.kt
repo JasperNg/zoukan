@@ -1,13 +1,17 @@
 package zoukan.desktop.ui.settings
 
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
@@ -47,6 +51,7 @@ import zoukan.extension.DesktopExtensionManager
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.follow_library_on_mangadex_warning
 import zoukan.i18n.desktop.follow_on_mangadex
+import zoukan.i18n.desktop.igneous_optional
 import zoukan.i18n.desktop.refreshing_covers
 import zoukan.i18n.desktop.the_passwords_differ
 import zoukan.i18n.desktop.to
@@ -488,6 +493,28 @@ class EhCookieFieldsTest {
         // mark is what the test can check
         onNode(hasSetTextAction() and hasText("ipb_pass_hash"))
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Password))
+    }
+
+    @Test
+    fun `cookie fields advance focus on Enter and submit on last field`() = runDesktopComposeUiTest {
+        var submitted = 0
+        setContent {
+            EhCookieFields("123", {}, "abcdef123", {}, "", {}, onSubmit = { submitted++ })
+        }
+        waitForIdle()
+
+        onNode(hasSetTextAction() and hasText("ipb_member_id")).assertIsFocused()
+        onNode(hasSetTextAction() and hasText("ipb_member_id")).performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+        onNode(hasSetTextAction() and hasText("ipb_pass_hash")).assertIsFocused()
+
+        onNode(hasSetTextAction() and hasText("ipb_pass_hash")).performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+        onNode(hasSetTextAction() and hasText(localized(DMR.strings.igneous_optional))).assertIsFocused()
+
+        onNode(hasSetTextAction() and hasText(localized(DMR.strings.igneous_optional))).performKeyInput { pressKey(Key.Enter) }
+        waitForIdle()
+        submitted shouldBe 1
     }
 }
 

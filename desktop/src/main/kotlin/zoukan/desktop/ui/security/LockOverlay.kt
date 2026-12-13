@@ -12,7 +12,6 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,7 +30,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +44,7 @@ import uy.kohesive.injekt.api.get
 import xyz.nulldev.androidcompat.util.rethrowIfVmFailure
 import zoukan.desktop.compat.localized
 import zoukan.desktop.security.AppLock
+import zoukan.desktop.ui.settings.DialogSecretField
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.could_not_use_the_secret_store
 import zoukan.i18n.desktop.unlock
@@ -66,6 +65,9 @@ fun LockOverlay() {
     var checking by remember { mutableStateOf(false) }
     // The secret store failed (for example, access denied): said here, since toasts wait for the unlock
     var storeError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(wrong, storeError, checking) {
+        if (!checking && (wrong || storeError != null)) runCatching { focus.requestFocus() }
+    }
     fun tryUnlock() {
         if (checking) return
         val attempt = password
@@ -98,25 +100,25 @@ fun LockOverlay() {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.primary)
                 Text(localized(DMR.strings.zoukan_is_locked), style = MaterialTheme.typography.headlineSmall)
-                OutlinedTextField(
+                DialogSecretField(
                     value = password,
                     onValueChange = {
                         password = it
                         wrong = false
                         storeError = null
                     },
+                    enabled = !checking,
                     label = { Text(localized(MR.strings.password)) },
-                    singleLine = true,
                     isError = wrong || storeError != null,
                     supportingText = when {
                         wrong -> ({ Text(localized(DMR.strings.wrong_password)) })
                         storeError != null -> ({ Text(storeError.orEmpty()) })
                         else -> null
                     },
-                    visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { tryUnlock() }),
-                    modifier = Modifier.width(320.dp).focusRequester(focus),
+                    modifier = Modifier.width(320.dp).testTag("lock-password").focusRequester(focus),
+                    onEnter = ::tryUnlock,
                 )
                 Button(onClick = ::tryUnlock, enabled = !checking) { Text(localized(DMR.strings.unlock)) }
             }

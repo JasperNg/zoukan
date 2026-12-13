@@ -13,8 +13,13 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.triStateToggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -32,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -45,6 +51,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.domain.category.model.Category
@@ -66,7 +74,9 @@ import zoukan.desktop.ui.common.radioRow
 import zoukan.desktop.ui.common.verticalScrollWithBar
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.excluded
+import zoukan.i18n.desktop.hide_value
 import zoukan.i18n.desktop.include_exclude
+import zoukan.i18n.desktop.show_value
 import kotlin.math.roundToInt
 
 /** A group header. Its list key is [id]; give a group an id of its own when another on the page has its title. */
@@ -266,14 +276,7 @@ private fun SliderValueDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(focus)
-                    .onPreviewKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
-                            submit()
-                            true
-                        } else {
-                            false
-                        }
-                    },
+                    .onEnterAction(valid, ::submit),
             )
         },
         confirmButton = {
@@ -424,6 +427,72 @@ internal fun multiSelectSummary(value: Set<String>, choices: List<Pair<String, S
 
 /** [value] with [member] added ([on]) or removed; other members stay. */
 internal fun withMember(value: Set<String>, member: String, on: Boolean): Set<String> = if (on) value + member else value - member
+
+/**
+ * Intercepts Enter / NumPad Enter key-down events on a single-line input field to invoke [onAction]
+ * when [enabled] is true.
+ */
+internal fun Modifier.onEnterAction(enabled: Boolean = true, onAction: () -> Unit): Modifier =
+    onPreviewKeyEvent { event ->
+        if (enabled && event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+            onAction()
+            true
+        } else {
+            false
+        }
+    }
+
+/**
+ * Single-line masked text field with a visibility toggle button, [enabled]/[isError]/[supportingText]
+ * support, and keyboard options/actions for dialog forms.
+ */
+@Composable
+internal fun DialogSecretField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    label: @Composable (() -> Unit)? = null,
+    supportingText: @Composable (() -> Unit)? = null,
+    keyboardOptions: KeyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    onEnter: (() -> Unit)? = null,
+) {
+    var revealed by remember { mutableStateOf(false) }
+    var toggleFocused by remember { mutableStateOf(false) }
+    val effectiveKeyboardOptions = when {
+        !revealed -> keyboardOptions
+        keyboardOptions.keyboardType == KeyboardType.Password -> keyboardOptions.copy(keyboardType = KeyboardType.Text)
+        keyboardOptions.keyboardType == KeyboardType.NumberPassword -> keyboardOptions.copy(keyboardType = KeyboardType.Number)
+        else -> keyboardOptions
+    }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = if (onEnter != null) modifier.onEnterAction(enabled && !toggleFocused, onEnter) else modifier,
+        enabled = enabled,
+        singleLine = true,
+        isError = isError,
+        label = label,
+        supportingText = supportingText,
+        visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            IconButton(
+                onClick = { revealed = !revealed },
+                enabled = enabled,
+                modifier = Modifier.onFocusChanged { toggleFocused = it.isFocused },
+            ) {
+                Icon(
+                    if (revealed) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                    contentDescription = localized(if (revealed) DMR.strings.hide_value else DMR.strings.show_value),
+                )
+            }
+        },
+        keyboardOptions = effectiveKeyboardOptions,
+        keyboardActions = keyboardActions,
+    )
+}
 
 /** The slider's steps between its ends: one stop per whole number when [range] has at most 50 stops; continuous (0) for wider ranges. */
 internal fun sliderSteps(range: IntRange): Int {

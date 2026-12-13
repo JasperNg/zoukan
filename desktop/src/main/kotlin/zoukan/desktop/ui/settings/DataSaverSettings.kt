@@ -5,16 +5,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.domain.source.service.SourcePreferences.DataSaver
@@ -134,26 +141,40 @@ private fun DataSaverSettings() {
         var text by remember { mutableStateOf(server) }
         // Bandwidth Hero servers are often on the local network: plain http is warned about, not refused
         val verdict = ServerAddress.check(text)
+        val valid = verdict != ServerAddress.Verdict.Invalid
+        val focus = remember { FocusRequester() }
+
+        fun submitServer() {
+            if (valid) {
+                preferences.dataSaverServer().set(text.trim())
+                serverDialog = false
+            }
+        }
+
         AlertDialog(
             onDismissRequest = { serverDialog = false },
             title = { Text(localized(SYMR.strings.bandwidth_data_saver_server)) },
             text = {
+                LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
                 Column {
                     OutlinedTextField(
                         text,
                         { text = it },
                         singleLine = true,
-                        isError = verdict == ServerAddress.Verdict.Invalid,
+                        isError = !valid,
                         label = { Text("https://…") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitServer() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focus)
+                            .onEnterAction(valid, ::submitServer),
                     )
                     AddressNote(verdict, refusePlainHttp = false)
                 }
             },
             confirmButton = {
-                TextButton(enabled = verdict != ServerAddress.Verdict.Invalid, onClick = {
-                    preferences.dataSaverServer().set(text.trim())
-                    serverDialog = false
-                }) { Text(localized(MR.strings.action_ok)) }
+                TextButton(enabled = valid, onClick = ::submitServer) { Text(localized(MR.strings.action_ok)) }
             },
             dismissButton = { TextButton(onClick = { serverDialog = false }) { Text(localized(MR.strings.action_cancel)) } },
         )

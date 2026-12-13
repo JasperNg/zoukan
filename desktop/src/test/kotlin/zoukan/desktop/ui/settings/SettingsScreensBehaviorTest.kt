@@ -3,6 +3,7 @@ package zoukan.desktop.ui.settings
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -60,6 +61,7 @@ import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.data.AndroidDatabaseHandler
 import tachiyomi.data.Database
 import tachiyomi.data.DatabaseHandler
+import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.library.model.GroupLibraryMode
 import tachiyomi.domain.library.service.LibraryPreferences
@@ -108,6 +110,7 @@ import zoukan.desktop.compat.localized
 import zoukan.desktop.db.DatabaseThread
 import zoukan.desktop.db.DesktopDatabase
 import zoukan.desktop.db.DesktopSqliteDriver
+import zoukan.desktop.download.CbzPassword
 import zoukan.desktop.e2e.FixtureReleases
 import zoukan.desktop.e2e.FixtureServer
 import zoukan.desktop.exh.EhGalleryUpdater
@@ -119,6 +122,9 @@ import zoukan.desktop.testing.Await
 import zoukan.desktop.testing.FreshInjekt
 import zoukan.desktop.testing.fakes.MemorySecretStore
 import zoukan.desktop.testkit.TestPreferenceStore
+import zoukan.desktop.ui.LocalShortcuts
+import zoukan.desktop.ui.ShortcutController
+import zoukan.desktop.ui.Shortcuts
 import zoukan.desktop.ui.common.LazyColumn
 import zoukan.desktop.ui.onboarding.Onboarding
 import zoukan.desktop.ui.reader.ReaderNavigation
@@ -638,6 +644,41 @@ class SettingsScreensBehaviorTest {
         override fun copy(contents: java.awt.datatransfer.Transferable) = Unit
         override fun installUpdate(file: File, quit: () -> Unit) = Unit
         override fun exit(code: Int) = Unit
+    }
+
+    @Test
+    fun `SettingsTab clears active search on Escape even when search field is unfocused`() {
+        Injekt.addSingleton(
+            mockk<GetCategories>(relaxed = true) {
+                every { subscribe() } returns MutableStateFlow(emptyList())
+            },
+        )
+        Injekt.addSingleton(CbzPassword(MemorySecretStore(), Injekt.get()))
+        val model = SettingsScreenModel(isMangaDexInstalled = { false }, trackersProvider = { emptyList() })
+        val shortcuts = ShortcutController()
+
+        runDesktopComposeUiTest {
+            setContent {
+                CompositionLocalProvider(LocalShortcuts provides shortcuts) {
+                    Navigator(Blank) {
+                        SettingsTab(model)
+                    }
+                }
+            }
+            waitForIdle()
+
+            model.setSearchQuery("theme")
+            waitForIdle()
+            model.state.value.searchQuery shouldBe "theme"
+
+            // Escape clears search without focusing SearchField
+            shortcuts.perform(Shortcuts.Action.Back, navigator = null, escape = true) shouldBe true
+            waitForIdle()
+            model.state.value.searchQuery shouldBe ""
+
+            // Once empty, Escape is not consumed by SettingsTab so normal back navigation works
+            shortcuts.perform(Shortcuts.Action.Back, navigator = null, escape = true) shouldBe false
+        }
     }
 }
 

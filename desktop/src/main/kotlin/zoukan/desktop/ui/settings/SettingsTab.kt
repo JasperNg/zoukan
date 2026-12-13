@@ -133,6 +133,8 @@ import zoukan.desktop.backup.RestoreOutcome
 import zoukan.desktop.compat.localized
 import zoukan.desktop.compat.localizedPlural
 import zoukan.desktop.download.CbzPassword
+import zoukan.desktop.ui.OnShortcut
+import zoukan.desktop.ui.Shortcuts
 import zoukan.desktop.ui.category.CategoryScreen
 import zoukan.desktop.ui.common.Corners
 import zoukan.desktop.ui.common.LazyColumn
@@ -312,6 +314,10 @@ fun SettingsTab(model: SettingsScreenModel) {
 
     val query = state.searchQuery
     val searching = query.isNotBlank()
+
+    OnShortcut { action ->
+        action == Shortcuts.Action.Back && query.isNotEmpty().also { if (it) model.setSearchQuery("") }
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val listWidth = settingsListWidth(maxWidth)

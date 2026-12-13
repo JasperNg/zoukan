@@ -3,10 +3,13 @@ package zoukan.desktop.ui.settings
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -16,6 +19,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -25,6 +29,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import exh.favorites.FavoritesSyncHelper
 import exh.favorites.FavoritesSyncStatus
@@ -232,6 +240,28 @@ private fun EhSettings() {
         var passHash by remember { mutableStateOf("") }
         var igneous by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
+
+        fun submitCookies() {
+            if (busy || memberId.isEmpty() || passHash.isEmpty()) return
+            busy = true
+            error = null
+            scope.launch {
+                when (controller.signInWithCookies(memberId, passHash, igneous)) {
+                    EhSettingsController.CookieLoginResult.Success -> {
+                        cookieDialog = false
+                        Toasts.show(localized(DMR.strings.signed_in_to_exhentai))
+                    }
+                    EhSettingsController.CookieLoginResult.Rejected -> {
+                        error = localized(DMR.strings.these_cookies_did_not_sign_in)
+                    }
+                    is EhSettingsController.CookieLoginResult.Failed -> {
+                        error = localized(DMR.strings.could_not_sign_in)
+                    }
+                }
+                busy = false
+            }
+        }
+
         AlertDialog(
             onDismissRequest = { if (!busy) cookieDialog = false },
             title = { Text(localized(DMR.strings.sign_in_with_cookies)) },
@@ -241,32 +271,23 @@ private fun EhSettings() {
                         localized(DMR.strings.copy_these_cookies_of_e_hentai),
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    EhCookieFields(memberId, { memberId = it }, passHash, { passHash = it }, igneous, { igneous = it })
+                    EhCookieFields(
+                        memberId = memberId,
+                        onMemberId = { memberId = it },
+                        passHash = passHash,
+                        onPassHash = { passHash = it },
+                        igneous = igneous,
+                        onIgneous = { igneous = it },
+                        enabled = !busy,
+                        onSubmit = ::submitCookies,
+                    )
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
             confirmButton = {
                 TextButton(
                     enabled = !busy && memberId.isNotEmpty() && passHash.isNotEmpty(),
-                    onClick = {
-                        busy = true
-                        error = null
-                        scope.launch {
-                            when (controller.signInWithCookies(memberId, passHash, igneous)) {
-                                EhSettingsController.CookieLoginResult.Success -> {
-                                    cookieDialog = false
-                                    Toasts.show(localized(DMR.strings.signed_in_to_exhentai))
-                                }
-                                EhSettingsController.CookieLoginResult.Rejected -> {
-                                    error = localized(DMR.strings.these_cookies_did_not_sign_in)
-                                }
-                                is EhSettingsController.CookieLoginResult.Failed -> {
-                                    error = localized(DMR.strings.could_not_sign_in)
-                                }
-                            }
-                            busy = false
-                        }
-                    },
+                    onClick = ::submitCookies,
                 ) { Text(localized(SYMR.strings.pref_google_drive_sign_in)) }
             },
             dismissButton = { TextButton(onClick = { cookieDialog = false }, enabled = !busy) { Text(localized(MR.strings.action_cancel)) } },
@@ -283,11 +304,52 @@ internal fun EhCookieFields(
     onPassHash: (String) -> Unit,
     igneous: String,
     onIgneous: (String) -> Unit,
+    enabled: Boolean = true,
+    onSubmit: () -> Unit = {},
 ) {
-    OutlinedTextField(memberId, { onMemberId(it.trim()) }, singleLine = true, label = { Text("ipb_member_id") })
+    val memberFocus = remember { FocusRequester() }
+    val passFocus = remember { FocusRequester() }
+    val igneousFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { memberFocus.requestFocus() } }
+
+    OutlinedTextField(
+        memberId,
+        { onMemberId(it.trim()) },
+        enabled = enabled,
+        singleLine = true,
+        label = { Text("ipb_member_id") },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+        keyboardActions = KeyboardActions(onNext = { runCatching { passFocus.requestFocus() } }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(memberFocus)
+            .onEnterAction(enabled) { runCatching { passFocus.requestFocus() } },
+    )
     // ipb_pass_hash and igneous sign in to the account, so they are masked
-    SecretTextField(passHash, { onPassHash(it.trim()) }, label = { Text("ipb_pass_hash") })
-    SecretTextField(igneous, { onIgneous(it.trim()) }, label = { Text(localized(DMR.strings.igneous_optional)) })
+    DialogSecretField(
+        passHash,
+        { onPassHash(it.trim()) },
+        enabled = enabled,
+        label = { Text("ipb_pass_hash") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next),
+        keyboardActions = KeyboardActions(onNext = { runCatching { igneousFocus.requestFocus() } }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(passFocus),
+        onEnter = { runCatching { igneousFocus.requestFocus() } },
+    )
+    DialogSecretField(
+        igneous,
+        { onIgneous(it.trim()) },
+        enabled = enabled,
+        label = { Text(localized(DMR.strings.igneous_optional)) },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { if (enabled) onSubmit() }),
+        modifier = Modifier
+            .fillMaxWidth()
+            .focusRequester(igneousFocus),
+        onEnter = onSubmit,
+    )
 }
 
 /** The site settings Zoukan uploads to the account (EHConfigurator), as Android's E-Hentai settings. */

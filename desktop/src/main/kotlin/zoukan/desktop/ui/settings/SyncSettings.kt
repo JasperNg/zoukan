@@ -2,8 +2,11 @@ package zoukan.desktop.ui.settings
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -11,6 +14,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,7 +22,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.sync.SyncManager
@@ -275,26 +282,53 @@ internal fun TextDialog(
     var text by remember { mutableStateOf(preference.get()) }
     val verdict = if (checkAddress) ServerAddress.check(text) else ServerAddress.Verdict.Ok
     val refused = verdict == ServerAddress.Verdict.Invalid || (refusePlainHttp && verdict == ServerAddress.Verdict.PlainHttp)
+    val focus = remember { FocusRequester() }
+
+    fun submitSave() {
+        if (!refused) {
+            preference.set(text.trim())
+            onDismiss()
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
             Column {
-                OutlinedTextField(
-                    text,
-                    { text = it },
-                    singleLine = true,
-                    isError = refused,
-                    visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
-                )
+                val fieldModifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focus)
+                if (secret) {
+                    DialogSecretField(
+                        value = text,
+                        onValueChange = { text = it },
+                        modifier = fieldModifier,
+                        isError = refused,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitSave() }),
+                        onEnter = { if (!refused) submitSave() },
+                    )
+                } else {
+                    OutlinedTextField(
+                        text,
+                        { text = it },
+                        modifier = fieldModifier.onEnterAction(!refused, ::submitSave),
+                        singleLine = true,
+                        isError = refused,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (checkAddress) KeyboardType.Uri else KeyboardType.Text,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitSave() }),
+                    )
+                }
                 AddressNote(verdict, refusePlainHttp)
             }
         },
         confirmButton = {
-            TextButton(enabled = !refused, onClick = {
-                preference.set(text.trim())
-                onDismiss()
-            }) { Text(localized(MR.strings.action_save)) }
+            TextButton(enabled = !refused, onClick = ::submitSave) { Text(localized(MR.strings.action_save)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) } },
     )

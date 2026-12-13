@@ -2,9 +2,12 @@ package zoukan.desktop.ui.settings
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -13,6 +16,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,7 +24,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import eu.kanade.domain.track.model.AutoTrackState
 import eu.kanade.domain.track.service.TrackPreferences
@@ -192,18 +199,81 @@ private fun TrackerSetting(tracker: Tracker) {
         var user by remember { mutableStateOf(tracker.getUsername()) }
         var password by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
+        val userFocus = remember { FocusRequester() }
+        val passwordFocus = remember { FocusRequester() }
+
+        fun submitLogin() {
+            if (busy || user.isBlank() || password.isBlank()) return
+            busy = true
+            error = null
+            // In the app's scope, so leaving Settings doesn't stop the sign-in partway; only
+            // a real failure signs out
+            val userName = user.trim()
+            val attempt = AppScope.async {
+                try {
+                    login.loginWithPassword(tracker, userName, password)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    tracker.logout()
+                    throw e
+                }
+                Toasts.show(localized(DMR.strings.signed_in_to, tracker.name))
+            }
+            scope.launch {
+                try {
+                    attempt.await()
+                    passwordDialog = false
+                } catch (e: CancellationException) {
+                    // The dialog is gone (Settings left) while the sign-in runs: a toast
+                    // tells of a failure instead
+                    attempt.invokeOnCompletion { cause ->
+                        if (cause != null && cause !is CancellationException) {
+                            Toasts.error(localized(DMR.strings.could_not_sign_in), cause)
+                        }
+                    }
+                    throw e
+                } catch (e: Throwable) {
+                    // The dialog's buttons work again before a fatal error goes on
+                    busy = false
+                    e.rethrowIfFatal()
+                    logcat(LogPriority.WARN, e) { "Signing in failed" }
+                    error = localized(DMR.strings.could_not_sign_in)
+                }
+                busy = false
+            }
+        }
+
         AlertDialog(
             onDismissRequest = { if (!busy) passwordDialog = false },
             title = { Text(localized(DMR.strings.sign_in_to, tracker.name)) },
             text = {
+                LaunchedEffect(Unit) { runCatching { userFocus.requestFocus() } }
                 Column {
-                    OutlinedTextField(user, { user = it }, singleLine = true, label = { Text(login.userNameLabel(tracker)) })
                     OutlinedTextField(
-                        password,
-                        { password = it },
+                        user,
+                        { user = it },
+                        enabled = !busy,
                         singleLine = true,
+                        label = { Text(login.userNameLabel(tracker)) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        keyboardActions = KeyboardActions(onNext = { runCatching { passwordFocus.requestFocus() } }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(userFocus)
+                            .onEnterAction(!busy) { runCatching { passwordFocus.requestFocus() } },
+                    )
+                    DialogSecretField(
+                        value = password,
+                        onValueChange = { password = it },
+                        enabled = !busy,
                         label = { Text(localized(MR.strings.password)) },
-                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitLogin() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(passwordFocus),
+                        onEnter = ::submitLogin,
                     )
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -211,46 +281,7 @@ private fun TrackerSetting(tracker: Tracker) {
             confirmButton = {
                 TextButton(
                     enabled = !busy && user.isNotBlank() && password.isNotBlank(),
-                    onClick = {
-                        busy = true
-                        error = null
-                        // In the app's scope, so leaving Settings doesn't stop the sign-in partway; only
-                        // a real failure signs out
-                        val userName = user.trim()
-                        val attempt = AppScope.async {
-                            try {
-                                login.loginWithPassword(tracker, userName, password)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Throwable) {
-                                tracker.logout()
-                                throw e
-                            }
-                            Toasts.show(localized(DMR.strings.signed_in_to, tracker.name))
-                        }
-                        scope.launch {
-                            try {
-                                attempt.await()
-                                passwordDialog = false
-                            } catch (e: CancellationException) {
-                                // The dialog is gone (Settings left) while the sign-in runs: a toast
-                                // tells of a failure instead
-                                attempt.invokeOnCompletion { cause ->
-                                    if (cause != null && cause !is CancellationException) {
-                                        Toasts.error(localized(DMR.strings.could_not_sign_in), cause)
-                                    }
-                                }
-                                throw e
-                            } catch (e: Throwable) {
-                                // The dialog's buttons work again before a fatal error goes on
-                                busy = false
-                                e.rethrowIfFatal()
-                                logcat(LogPriority.WARN, e) { "Signing in failed" }
-                                error = localized(DMR.strings.could_not_sign_in)
-                            }
-                            busy = false
-                        }
-                    },
+                    onClick = ::submitLogin,
                 ) { Text(localized(SYMR.strings.pref_google_drive_sign_in)) }
             },
             dismissButton = { TextButton(onClick = { passwordDialog = false }, enabled = !busy) { Text(localized(MR.strings.action_cancel)) } },
@@ -260,10 +291,52 @@ private fun TrackerSetting(tracker: Tracker) {
     if (pasteDialog) {
         var address by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
+        val focus = remember { FocusRequester() }
+
+        fun submitRedirect() {
+            if (busy || !TrackerLogin.isRedirect(address.trim())) return
+            busy = true
+            // In the app's scope, so leaving Settings doesn't stop the sign-in partway
+            val pasted = address
+            val attempt = AppScope.async {
+                login.handleRedirect(pasted, tracker).also { ok -> if (ok) Toasts.show(localized(DMR.strings.signed_in_to, tracker.name)) }
+            }
+            scope.launch {
+                try {
+                    if (attempt.await()) {
+                        pasteDialog = false
+                    } else {
+                        error = localized(DMR.strings.did_not_accept_the_sign_in, tracker.name)
+                    }
+                } catch (e: CancellationException) {
+                    // The dialog is gone (Settings left) while the sign-in runs: a toast
+                    // tells of a failure instead
+                    attempt.invokeOnCompletion { cause ->
+                        when {
+                            cause is CancellationException -> Unit
+                            cause != null -> Toasts.error(localized(DMR.strings.could_not_sign_in), cause)
+                            else -> AppScope.launch {
+                                if (!attempt.await()) Toasts.show(localized(DMR.strings.did_not_accept_the_sign_in, tracker.name))
+                            }
+                        }
+                    }
+                    throw e
+                } catch (e: Throwable) {
+                    // The dialog's buttons work again before a fatal error goes on
+                    busy = false
+                    e.rethrowIfFatal()
+                    logcat(LogPriority.WARN, e) { "Signing in failed" }
+                    error = localized(DMR.strings.could_not_sign_in)
+                }
+                busy = false
+            }
+        }
+
         AlertDialog(
             onDismissRequest = { if (!busy) pasteDialog = false },
             title = { Text(localized(DMR.strings.sign_in_with_another_browser)) },
             text = {
+                LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
                 Column {
                     Text(
                         localized(DMR.strings.sign_in_on_the_page_that),
@@ -272,50 +345,26 @@ private fun TrackerSetting(tracker: Tracker) {
                     TextButton(onClick = {
                         login.authUrl(tracker)?.let { runCatching { zoukan.desktop.app.ExternalLinks.browse(it) } }
                     }) { Text(localized(DMR.strings.open_the_sign_in_page)) }
-                    OutlinedTextField(address, { address = it }, singleLine = true, label = { Text("komikku://…") })
+                    OutlinedTextField(
+                        address,
+                        { address = it },
+                        enabled = !busy,
+                        singleLine = true,
+                        label = { Text("komikku://…") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitRedirect() }),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focus)
+                            .onEnterAction(!busy && TrackerLogin.isRedirect(address.trim()), ::submitRedirect),
+                    )
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
             confirmButton = {
                 TextButton(
                     enabled = !busy && TrackerLogin.isRedirect(address.trim()),
-                    onClick = {
-                        busy = true
-                        // In the app's scope, so leaving Settings doesn't stop the sign-in partway
-                        val pasted = address
-                        val attempt = AppScope.async {
-                            login.handleRedirect(pasted, tracker).also { ok -> if (ok) Toasts.show(localized(DMR.strings.signed_in_to, tracker.name)) }
-                        }
-                        scope.launch {
-                            try {
-                                if (attempt.await()) {
-                                    pasteDialog = false
-                                } else {
-                                    error = localized(DMR.strings.did_not_accept_the_sign_in, tracker.name)
-                                }
-                            } catch (e: CancellationException) {
-                                // The dialog is gone (Settings left) while the sign-in runs: a toast
-                                // tells of a failure instead
-                                attempt.invokeOnCompletion { cause ->
-                                    when {
-                                        cause is CancellationException -> Unit
-                                        cause != null -> Toasts.error(localized(DMR.strings.could_not_sign_in), cause)
-                                        else -> AppScope.launch {
-                                            if (!attempt.await()) Toasts.show(localized(DMR.strings.did_not_accept_the_sign_in, tracker.name))
-                                        }
-                                    }
-                                }
-                                throw e
-                            } catch (e: Throwable) {
-                                // The dialog's buttons work again before a fatal error goes on
-                                busy = false
-                                e.rethrowIfFatal()
-                                logcat(LogPriority.WARN, e) { "Signing in failed" }
-                                error = localized(DMR.strings.could_not_sign_in)
-                            }
-                            busy = false
-                        }
-                    },
+                    onClick = ::submitRedirect,
                 ) { Text(localized(SYMR.strings.pref_google_drive_sign_in)) }
             },
             dismissButton = { TextButton(onClick = { pasteDialog = false }, enabled = !busy) { Text(localized(MR.strings.action_cancel)) } },
