@@ -44,6 +44,7 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.domain.source.service.SourcePreferences.GlobalSearchSourceFilter
+import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -360,6 +361,8 @@ data class GlobalSearchScreen(
         val sourceFilter by model.sourceFilter.collectAsState()
         val onlyWithResults by model.onlyWithResults.collectAsState()
         val bulk = remember { BulkFavorite() }
+        val panoramaCover by remember { Injekt.get<UiPreferences>().usePanoramaCoverFlow() }.collectAsState()
+        val coverRatios = remember { CoverRatioCache() }
         // ZOUKAN -->
         // A result's right click adds or removes it (Android's long press) outside selecting
         val libraryToggle = rememberQuickLibraryToggle()
@@ -465,6 +468,7 @@ data class GlobalSearchScreen(
                                         // Android's GlobalSearchCardRow item, with KMK's panorama covers
                                         BrowseRowItem(
                                             manga = manga,
+                                            panoramaCover = panoramaCover,
                                             onClick = {
                                                 // ZOUKAN -->
                                                 when {
@@ -488,6 +492,7 @@ data class GlobalSearchScreen(
                                                 else -> ({ navigator.push(MangaScreen(manga.id)) })
                                             },
                                             modifier = Modifier.bulkSelected(bulk.isSelected(manga)),
+                                            coverRatios = coverRatios,
                                             // ZOUKAN <--
                                         )
                                     }

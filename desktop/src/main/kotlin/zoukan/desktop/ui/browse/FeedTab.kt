@@ -46,6 +46,7 @@ import cafe.adriel.voyager.core.model.screenModelScope
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.domain.source.interactor.GetExhSavedSearch
+import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.source.CatalogueSource
 import exh.source.MERGED_SOURCE_ID
 import kotlinx.coroutines.Dispatchers
@@ -329,6 +330,8 @@ fun FeedTab(model: FeedScreenModel) {
     // ZOUKAN -->
     val sourcePreferences = remember { Injekt.get<eu.kanade.domain.source.service.SourcePreferences>() }
     val hideInLibrary by remember { sourcePreferences.hideInLibraryFeedItems() }.collectAsState()
+    val panoramaCover by remember { Injekt.get<UiPreferences>().usePanoramaCoverFlow() }.collectAsState()
+    val coverRatios = remember { CoverRatioCache() }
     // ZOUKAN <--
     LaunchedEffect(Unit) { model.start() }
     val rows = state.rows ?: return Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -397,11 +400,13 @@ fun FeedTab(model: FeedScreenModel) {
                                         // Android's GlobalSearchCardRow item, with KMK's panorama covers
                                         BrowseRowItem(
                                             manga = manga,
+                                            panoramaCover = panoramaCover,
                                             // ZOUKAN -->
                                             onClick = { if (bulk.active) bulk.toggle(manga) else navigator.push(MangaScreen(manga.id)) },
                                             // While selecting, right-click selects; otherwise it adds or removes (Android's long press)
                                             onSecondaryClick = if (bulk.active) ({ bulk.toggle(manga) }) else ({ libraryToggle.toggle(manga) }),
                                             modifier = Modifier.bulkSelected(bulk.isSelected(manga)),
+                                            coverRatios = coverRatios,
                                             // ZOUKAN <--
                                         )
                                     }

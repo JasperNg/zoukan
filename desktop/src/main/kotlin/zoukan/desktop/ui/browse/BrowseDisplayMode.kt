@@ -36,13 +36,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -52,7 +55,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.source.Source
 import exh.metadata.MetadataUtil
 import exh.metadata.metadata.EHentaiSearchMetadata
@@ -184,6 +186,32 @@ private fun nearEndSignal(
     return Triple(nearEnd, totalItemsCount, loadedCount)
 }
 
+/** Bounded cache of loaded cover height/width ratios so scroll disposal does not reset card shapes. */
+@Stable
+internal class CoverRatioCache(private val maxEntries: Int = 512) {
+    init {
+        require(maxEntries > 0) { "maxEntries must be positive" }
+    }
+
+    private val ratios = mutableStateMapOf<Any, Float>()
+    private val order = ArrayDeque<Any>()
+
+    operator fun get(key: Any?): Float =
+        if (key == null) 1f else Snapshot.withoutReadObservation { ratios[key] ?: 1f }
+
+    fun put(key: Any?, ratio: Float) {
+        if (key == null || !ratio.isFinite() || ratio <= 0f) return
+        if (ratios[key] == ratio) return
+        if (key !in ratios) {
+            if (order.size >= maxEntries) {
+                order.removeFirstOrNull()?.let { ratios.remove(it) }
+            }
+            order.addLast(key)
+        }
+        ratios[key] = ratio
+    }
+}
+
 /**
  * A source's results in the chosen display mode, as BrowseSourceContent: E-Hentai sources show
  * the detailed list while "Enhanced E-Hentai view" is on, other sources the comfortable,
@@ -248,6 +276,7 @@ fun BrowseSourceContent(
     }
 
     val gridState = rememberLazyGridState()
+    val coverRatios = remember { CoverRatioCache() }
     LaunchedEffect(gridState, listingKey) {
         snapshotFlow {
             val info = gridState.layoutInfo
@@ -267,20 +296,27 @@ fun BrowseSourceContent(
             val favorite = manga.id in favorites
             val selected = isSelected(manga)
             when (displayMode) {
-                LibraryDisplayMode.ComfortableGrid, LibraryDisplayMode.ComfortableGridPanorama -> BrowseComfortableGridItem(
-                    title = manga.title,
-                    cover = Cover.of(manga),
-                    favorite = favorite,
-                    // KMK -->
-                    usePanoramaCover = displayMode == LibraryDisplayMode.ComfortableGridPanorama,
-                    // KMK <--
-                    onClick = { onMangaClick(manga) },
-                    onSecondaryClick = { onMangaSecondaryClick(manga) },
-                    modifier = Modifier.bulkSelected(selected),
-                    // SY -->
-                    coverBadgeEnd = { MetadataBadges(metadata[manga.id]) },
-                    // SY <--
-                )
+                LibraryDisplayMode.ComfortableGrid, LibraryDisplayMode.ComfortableGridPanorama -> {
+                    val cover = Cover.of(manga)
+                    val ratioKey = cover ?: manga.id
+                    val coverRatio = remember(coverRatios, ratioKey) { mutableFloatStateOf(coverRatios[ratioKey]) }
+                    BrowseComfortableGridItem(
+                        title = manga.title,
+                        cover = cover,
+                        favorite = favorite,
+                        // KMK -->
+                        usePanoramaCover = displayMode == LibraryDisplayMode.ComfortableGridPanorama,
+                        // KMK <--
+                        onClick = { onMangaClick(manga) },
+                        onSecondaryClick = { onMangaSecondaryClick(manga) },
+                        modifier = Modifier.bulkSelected(selected),
+                        coverRatio = coverRatio,
+                        onCoverRatioLoaded = { coverRatios.put(ratioKey, it) },
+                        // SY -->
+                        coverBadgeEnd = { MetadataBadges(metadata[manga.id]) },
+                        // SY <--
+                    )
+                }
                 else -> MangaGridItem(
                     title = manga.title,
                     cover = Cover.of(manga),
@@ -312,6 +348,7 @@ fun BrowseComfortableGridItem(
     modifier: Modifier = Modifier,
     titleMaxLines: Int = 2,
     coverRatio: MutableFloatState = remember { mutableFloatStateOf(1f) },
+    onCoverRatioLoaded: ((Float) -> Unit)? = null,
     coverBadgeEnd: @Composable RowScope.() -> Unit = {},
 ) {
     val coverIsWide = coverRatio.floatValue <= RATIO_SWITCH_TO_PANORAMA
@@ -331,7 +368,13 @@ fun BrowseComfortableGridItem(
             CoverImage(
                 cover,
                 Modifier.fillMaxSize().alpha(if (favorite) BROWSE_FAVORITE_COVER_ALPHA else 1f),
-                onLoaded = { width, height -> if (width > 0) coverRatio.floatValue = height.toFloat() / width },
+                onLoaded = { width, height ->
+                    if (width > 0) {
+                        val ratio = height.toFloat() / width
+                        coverRatio.floatValue = ratio
+                        onCoverRatioLoaded?.invoke(ratio)
+                    }
+                },
             )
             Row(
                 Modifier.align(Alignment.TopStart).padding(Corners.CoverInset),
@@ -361,21 +404,23 @@ fun BrowseComfortableGridItem(
  * cell, wider for a wide cover while Appearance > "Panorama cover flow" is on.
  */
 @Composable
-fun BrowseRowItem(
+internal fun BrowseRowItem(
     manga: Manga,
+    panoramaCover: Boolean,
     onClick: () -> Unit,
     onSecondaryClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    coverRatios: CoverRatioCache? = null,
 ) {
     // KMK -->
-    val preference = remember { Injekt.get<UiPreferences>().usePanoramaCoverFlow() }
-    val panoramaCover by preference.collectAsState()
-    val coverRatio = remember { mutableFloatStateOf(1f) }
+    val cover = Cover.of(manga)
+    val ratioKey = cover ?: manga.id
+    val coverRatio = remember(coverRatios, ratioKey) { mutableFloatStateOf(coverRatios?.get(ratioKey) ?: 1f) }
     // KMK <--
     Box(Modifier.width(if (panoramaCover && coverRatio.floatValue <= RATIO_SWITCH_TO_PANORAMA) 300.dp else 140.dp)) {
         BrowseComfortableGridItem(
             title = manga.title,
-            cover = Cover.of(manga),
+            cover = cover,
             favorite = manga.favorite,
             usePanoramaCover = panoramaCover,
             onClick = onClick,
@@ -383,6 +428,7 @@ fun BrowseRowItem(
             modifier = modifier,
             titleMaxLines = 3,
             coverRatio = coverRatio,
+            onCoverRatioLoaded = { coverRatios?.put(ratioKey, it) },
         )
     }
 }
