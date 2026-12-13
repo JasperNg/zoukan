@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Deselect
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.FlipToBack
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Refresh
@@ -152,6 +153,7 @@ import zoukan.i18n.desktop.edit_details_notes_and_cover
 import zoukan.i18n.desktop.edit_merged_entries
 import zoukan.i18n.desktop.filter_and_sort
 import zoukan.i18n.desktop.filter_and_sort_filters_on
+import zoukan.i18n.desktop.invert_selection
 import zoukan.i18n.desktop.loading_chapters
 import zoukan.i18n.desktop.merge_another_entry
 import zoukan.i18n.desktop.merge_with_another_entry
@@ -212,6 +214,7 @@ data class MangaScreen(val mangaId: Long) : Screen {
             ChapterListCallbacks(
                 onOpen = { navigator.push(ReaderScreen(mangaId, it.id)) },
                 onToggleSelect = model::toggleSelection,
+                onSelectRange = model::selectRange,
                 onMarkRead = model::markRead,
                 onBookmark = model::setBookmark,
                 onMarkPreviousRead = model::markPreviousRead,
@@ -473,7 +476,7 @@ private fun MoreMenu(
 // ZOUKAN <--
 
 @Composable
-private fun ChapterToolbar(state: MangaScreenModel.State, model: MangaScreenModel, onDeleteSelected: (List<Chapter>) -> Unit) {
+internal fun ChapterToolbar(state: MangaScreenModel.State, model: MangaScreenModel, onDeleteSelected: (List<Chapter>) -> Unit) {
     // Ctrl/Cmd + A selects every chapter; Escape clears the selection before it means "back"
     zoukan.desktop.ui.OnShortcut { action ->
         when (action) {
@@ -515,6 +518,8 @@ private fun ChapterToolbar(state: MangaScreenModel.State, model: MangaScreenMode
             val selected = state.chapters.filter { it.id in state.selected }
             TooltipIconButton(Icons.Outlined.Close, localized(DMR.strings.clear_selection), onClick = model::clearSelection)
             Text(localized(DMR.strings.selected, selected.size), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            TooltipIconButton(Icons.Outlined.SelectAll, localized(MR.strings.action_select_all), onClick = model::selectAll)
+            TooltipIconButton(Icons.Outlined.FlipToBack, localized(DMR.strings.invert_selection), onClick = model::invertSelection)
             TooltipIconButton(Icons.Outlined.DoneAll, localized(MR.strings.action_mark_as_read), onClick = { model.markRead(selected, true) })
             TooltipIconButton(Icons.Outlined.RemoveDone, localized(MR.strings.action_mark_as_unread), onClick = { model.markRead(selected, false) })
             TooltipIconButton(Icons.Outlined.BookmarkAdd, localized(DMR.strings.bookmark), onClick = { model.setBookmark(selected, true) })

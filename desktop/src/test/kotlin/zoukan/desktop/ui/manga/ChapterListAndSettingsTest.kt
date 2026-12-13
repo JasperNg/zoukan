@@ -1,15 +1,20 @@
 package zoukan.desktop.ui.manga
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.rightClick
@@ -17,16 +22,21 @@ import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.test.swipeLeft
 import eu.kanade.presentation.util.formatChapterNumber
 import io.kotest.matchers.shouldBe
+import io.mockk.mockk
+import io.mockk.verify
 import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.library.service.LibraryPreferences.ChapterSwipeAction
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.i18n.MR
+import tachiyomi.i18n.action_select_all
 import zoukan.desktop.compat.localized
 import zoukan.desktop.ui.reader.ReaderChapterListDialog
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.chapter_state_bookmarked
 import zoukan.i18n.desktop.chapter_state_read
+import zoukan.i18n.desktop.invert_selection
 
 /**
  * Tests for the chapter list UI, accessibility semantics, [ChapterSettings] sorting/filtering,
@@ -52,9 +62,11 @@ class ChapterListAndSettingsTest {
             val opened = mutableListOf<Long>()
             val markRead = mutableListOf<Pair<List<Long>, Boolean>>()
             val toggled = mutableListOf<Long>()
+            val ranged = mutableListOf<Long>()
             val callbacks = ChapterListCallbacks(
                 onOpen = { opened += it.id },
                 onToggleSelect = { toggled += it.id },
+                onSelectRange = { ranged += it.id },
                 onMarkRead = { chapters, read -> markRead += chapters.map { it.id } to read },
                 onBookmark = { _, _ -> },
                 onMarkPreviousRead = {},
@@ -119,6 +131,105 @@ class ChapterListAndSettingsTest {
             onNodeWithText("Mark as read").performClick()
             calls.markRead shouldBe listOf(listOf(1L, 2L) to true)
         }
+
+        @Test
+        fun `modifier clicks toggle or select range and plain click while selecting toggles`() = runDesktopComposeUiTest {
+            val chapters = listOf(chapter(1), chapter(2), chapter(3))
+            val calls = Calls()
+            setContent {
+                ChapterList(
+                    chapters = chapters,
+                    downloaded = emptySet(),
+                    downloads = emptyMap(),
+                    selected = emptySet(),
+                    displayMode = Manga.CHAPTER_DISPLAY_NAME,
+                    swipeStart = ChapterSwipeAction.Disabled,
+                    swipeEnd = ChapterSwipeAction.Disabled,
+                    callbacks = calls.callbacks,
+                )
+            }
+
+            // Ctrl+click toggles without opening
+            onRoot().performKeyInput { keyDown(Key.CtrlLeft) }
+            try {
+                onNodeWithText("Chapter 1").performMouseInput { click() }
+            } finally {
+                onRoot().performKeyInput { keyUp(Key.CtrlLeft) }
+            }
+            // Cmd+click also toggles without opening
+            onRoot().performKeyInput { keyDown(Key.MetaLeft) }
+            try {
+                onNodeWithText("Chapter 2").performMouseInput { click() }
+            } finally {
+                onRoot().performKeyInput { keyUp(Key.MetaLeft) }
+            }
+            // Shift+click selects range
+            onRoot().performKeyInput { keyDown(Key.ShiftLeft) }
+            try {
+                onNodeWithText("Chapter 3").performMouseInput { click() }
+            } finally {
+                onRoot().performKeyInput { keyUp(Key.ShiftLeft) }
+            }
+            waitForIdle()
+
+            calls.opened shouldBe emptyList()
+            calls.toggled shouldBe listOf(1L, 2L)
+            calls.ranged shouldBe listOf(3L)
+        }
+
+        @Test
+        fun `while selecting, plain click toggles and Shift+click still selects range`() = runDesktopComposeUiTest {
+            val chapters = listOf(chapter(1), chapter(2), chapter(3))
+            val calls = Calls()
+            setContent {
+                ChapterList(
+                    chapters = chapters,
+                    downloaded = emptySet(),
+                    downloads = emptyMap(),
+                    selected = setOf(1L),
+                    displayMode = Manga.CHAPTER_DISPLAY_NAME,
+                    swipeStart = ChapterSwipeAction.Disabled,
+                    swipeEnd = ChapterSwipeAction.Disabled,
+                    callbacks = calls.callbacks,
+                )
+            }
+
+            onNodeWithText("Chapter 2").performMouseInput { click() }
+            onRoot().performKeyInput { keyDown(Key.ShiftLeft) }
+            try {
+                onNodeWithText("Chapter 3").performMouseInput { click() }
+            } finally {
+                onRoot().performKeyInput { keyUp(Key.ShiftLeft) }
+            }
+            waitForIdle()
+
+            calls.opened shouldBe emptyList()
+            calls.toggled shouldBe listOf(2L)
+            calls.ranged shouldBe listOf(3L)
+        }
+
+        @Test
+        fun `selection toolbar offers Select all and Invert selection`() = runDesktopComposeUiTest {
+            val chapters = listOf(chapter(1), chapter(2), chapter(3))
+            val model = mockk<MangaScreenModel>(relaxed = true)
+            val state = MangaScreenModel.State(
+                manga = Manga.create().copy(id = 1L),
+                chapters = chapters,
+                selected = setOf(1L),
+            )
+            setContent {
+                MaterialTheme {
+                    ChapterToolbar(state = state, model = model, onDeleteSelected = {})
+                }
+            }
+
+            onNodeWithContentDescription(localized(MR.strings.action_select_all)).performClick()
+            onNodeWithContentDescription(localized(DMR.strings.invert_selection)).performClick()
+            waitForIdle()
+
+            verify(exactly = 1) { model.selectAll() }
+            verify(exactly = 1) { model.invertSelection() }
+        }
     }
 
     /** A screen reader hears whether a chapter is read or bookmarked, not only a fade and an icon. */
@@ -153,7 +264,7 @@ class ChapterListAndSettingsTest {
                         displayMode = Manga.CHAPTER_DISPLAY_NAME,
                         swipeStart = ChapterSwipeAction.Disabled,
                         swipeEnd = ChapterSwipeAction.Disabled,
-                        callbacks = ChapterListCallbacks({}, {}, { _, _ -> }, { _, _ -> }, {}, {}, {}, {}, {}, {}),
+                        callbacks = ChapterListCallbacks({}, {}, {}, { _, _ -> }, { _, _ -> }, {}, {}, {}, {}, {}, {}),
                     )
                 }
             }

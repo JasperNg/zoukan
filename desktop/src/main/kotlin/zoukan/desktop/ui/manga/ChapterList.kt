@@ -1,7 +1,6 @@
 package zoukan.desktop.ui.manga
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -62,9 +61,10 @@ import zoukan.desktop.ui.common.ContextMenuItem
 import zoukan.desktop.ui.common.ContextMenuState
 import zoukan.desktop.ui.common.LazyColumn
 import zoukan.desktop.ui.common.chapterStateDescription
-import zoukan.desktop.ui.common.onRightClickAt
 import zoukan.desktop.ui.common.rememberContextMenuState
 import zoukan.desktop.ui.downloads.DownloadIndicator
+import zoukan.desktop.ui.library.ClickKind
+import zoukan.desktop.ui.library.selectableClick
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.bookmark
 import zoukan.i18n.desktop.cancel_download
@@ -82,6 +82,7 @@ import zoukan.i18n.desktop.select
 internal class ChapterListCallbacks(
     val onOpen: (Chapter) -> Unit,
     val onToggleSelect: (Chapter) -> Unit,
+    val onSelectRange: (Chapter) -> Unit,
     val onMarkRead: (List<Chapter>, Boolean) -> Unit,
     val onBookmark: (List<Chapter>, Boolean) -> Unit,
     val onMarkPreviousRead: (Chapter) -> Unit,
@@ -154,6 +155,7 @@ internal fun ChapterList(
                     selecting = selected.isNotEmpty(),
                     onOpen = { callbacks.onOpen(chapter) },
                     onToggleSelect = { callbacks.onToggleSelect(chapter) },
+                    onSelectRange = { callbacks.onSelectRange(chapter) },
                     onMarkRead = { callbacks.onMarkRead(listOf(chapter), !chapter.read) },
                     onBookmark = { callbacks.onBookmark(listOf(chapter), !chapter.bookmark) },
                     onMarkPreviousRead = { callbacks.onMarkPreviousRead(chapter) },
@@ -205,6 +207,7 @@ private fun ChapterRow(
     selecting: Boolean,
     onOpen: () -> Unit,
     onToggleSelect: () -> Unit,
+    onSelectRange: () -> Unit,
     onMarkRead: () -> Unit,
     onBookmark: () -> Unit,
     onMarkPreviousRead: () -> Unit,
@@ -222,8 +225,13 @@ private fun ChapterRow(
             Modifier
                 .fillMaxWidth()
                 .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface)
-                .clickable { if (selecting) onToggleSelect() else onOpen() }
-                .onRightClickAt(menu::open)
+                .selectableClick(menu::open) { kind ->
+                    when {
+                        kind == ClickKind.Range -> onSelectRange()
+                        kind == ClickKind.Toggle || selecting -> onToggleSelect()
+                        else -> onOpen()
+                    }
+                }
                 .semantics { chapterStateDescription(chapter.read, chapter.bookmark)?.let { stateDescription = it } }
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
