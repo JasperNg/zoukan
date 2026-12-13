@@ -10,12 +10,18 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import cafe.adriel.voyager.navigator.Navigator
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
@@ -149,6 +155,60 @@ class DownloadsScreenTest {
             waitUntil(timeoutMillis = 10_000) {
                 onAllNodesWithContentDescription(localized(SYMR.strings.eh_retry_all)).fetchSemanticsNodes().isEmpty()
             }
+        }
+    }
+
+    @Test
+    fun `shows Retry all when a download transitions to ERROR between composition and effect start`() {
+        val download = Download(manga(1, "Alpha"), chapter(1, 1, "Chapter 1")).apply {
+            state.value = Download.State.QUEUED
+        }
+        val queueFlow = MutableStateFlow(listOf(download))
+        val manager = mockk<DownloadManager>(relaxed = true) {
+            every { queue } returns queueFlow
+            every { running } returns MutableStateFlow(false)
+        }
+        Injekt.addSingleton(manager)
+
+        val scheduler = TestCoroutineScheduler()
+        runDesktopComposeUiTest(effectContext = StandardTestDispatcher(scheduler)) {
+            mainClock.autoAdvance = false
+            setContent { Navigator(DownloadsScreen) }
+            // Initial composition read QUEUED; transition to ERROR before queued effects run
+            download.error = "HTTP 500"
+            download.state.value = Download.State.ERROR
+
+            mainClock.autoAdvance = true
+            scheduler.runCurrent()
+            waitUntil(timeoutMillis = 10_000) {
+                onAllNodesWithContentDescription(localized(SYMR.strings.eh_retry_all)).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+    }
+
+    @Test
+    fun `queueHasErrorsFlow reflects pre-collection transitions to and from ERROR`() = runBlocking<Unit> {
+        val first = Download(manga(1, "Alpha"), chapter(1, 1, "Chapter 1")).apply {
+            state.value = Download.State.QUEUED
+        }
+        val second = Download(manga(2, "Bravo"), chapter(2, 2, "Chapter 2")).apply {
+            state.value = Download.State.DOWNLOADING
+        }
+        val flow = queueHasErrorsFlow(listOf(first, second))
+
+        // Transition occurs before collection begins
+        second.state.value = Download.State.ERROR
+        flow.first() shouldBe true
+
+        val observed = mutableListOf<Boolean>()
+        val collector = launch { flow.collect { observed += it } }
+        try {
+            kotlinx.coroutines.yield()
+            second.state.value = Download.State.QUEUED
+            kotlinx.coroutines.yield()
+            observed shouldBe listOf(true, false)
+        } finally {
+            collector.cancel()
         }
     }
 }

@@ -27,12 +27,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,8 +41,9 @@ import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.core.screen.ScreenKey
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_cancel_all
@@ -95,42 +95,11 @@ object DownloadsScreen : Screen {
         val storage = remember { Injekt.get<ZoukanStorage>() }
         val queue by manager.queue.collectAsState()
         val running by manager.running.collectAsState()
-        val scope = rememberCoroutineScope()
-        var errorTick by remember { mutableStateOf(0) }
-        val collectors = remember(manager) { HashMap<Download, Job>() }
-        DisposableEffect(manager, queue) {
-            val current = queue.toHashSet()
-            val iter = collectors.entries.iterator()
-            while (iter.hasNext()) {
-                val (download, job) = iter.next()
-                if (download !in current) {
-                    job.cancel()
-                    iter.remove()
-                }
-            }
-            for (download in queue) {
-                if (download !in collectors) {
-                    var prev = download.state.value
-                    collectors[download] = scope.launch {
-                        download.state.collect { next ->
-                            if (next != prev && (prev == Download.State.ERROR || next == Download.State.ERROR)) {
-                                errorTick++
-                            }
-                            prev = next
-                        }
-                    }
-                }
-            }
-            onDispose {}
+        var hasErrors by remember(queue) {
+            mutableStateOf(queue.any { it.state.value == Download.State.ERROR })
         }
-        DisposableEffect(manager) {
-            onDispose {
-                collectors.values.forEach { it.cancel() }
-                collectors.clear()
-            }
-        }
-        val hasErrors = remember(queue, errorTick) {
-            queue.any { it.state.value == Download.State.ERROR }
+        LaunchedEffect(queue) {
+            queueHasErrorsFlow(queue).collect { hasErrors = it }
         }
         Column(Modifier.fillMaxSize()) {
             ScreenHeader(localized(MR.strings.pref_category_downloads), subtitle = if (queue.isEmpty()) storage.downloads.path else localized(DMR.strings.in_the_queue, queue.size)) {
@@ -287,3 +256,10 @@ fun DownloadsButton() {
         }
     }
 }
+
+internal fun queueHasErrorsFlow(queue: List<Download>): Flow<Boolean> =
+    if (queue.isEmpty()) {
+        flowOf(false)
+    } else {
+        combine(queue.map { it.state }) { states -> states.any { it == Download.State.ERROR } }
+    }
