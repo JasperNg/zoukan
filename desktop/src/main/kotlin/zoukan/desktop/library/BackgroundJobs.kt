@@ -3,6 +3,7 @@ package zoukan.desktop.library
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
@@ -23,6 +24,7 @@ import zoukan.desktop.tray.Notifications
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.background_work_stopped
 import zoukan.i18n.desktop.background_work_stopped_text
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Background work while the app runs, in place of Android's WorkManager: the scheduled library
@@ -43,7 +45,11 @@ class BackgroundJobs(
 ) {
     /** The loop; guarded by `this`, as start and stop may come from different threads. */
     private var job: Job? = null
+
+    @Volatile
     private var ehJob: Job? = null
+
+    private val stoppedNotified = AtomicBoolean(false)
 
     @Synchronized
     fun start(scope: CoroutineScope) {
@@ -65,16 +71,22 @@ class BackgroundJobs(
                     // ran out of memory once would likely do it again, half-done. The user is told
                     // once that automatic backups, sync and updates stopped until a restart
                     if (e.isVmFailure()) {
-                        try {
-                            onStopped()
-                        } catch (notTold: Exception) {
-                            e.addSuppressed(notTold)
-                        }
+                        notifyStoppedOnce(e)
                     }
                     e.rethrowIfVmFailure()
                     logcat(LogPriority.ERROR, e) { "Background work failed" }
                 }
                 delay(CHECK_EVERY)
+            }
+        }
+    }
+
+    private fun notifyStoppedOnce(e: Throwable) {
+        if (stoppedNotified.compareAndSet(false, true)) {
+            try {
+                onStopped()
+            } catch (notTold: Exception) {
+                e.addSuppressed(notTold)
             }
         }
     }
@@ -97,27 +109,34 @@ class BackgroundJobs(
             logcat { "A backup restore is running; the background work waits" }
             return
         }
-        val initialUpdateDue = libraryUpdateDue(now)
-        // Data sync on its interval, in place of SyncDataJob: sync before the scheduled library
-        // update so library changes from another device are applied before fetching chapters.
-        val sync = syncManager()
-        val syncDue = sync.isDue(now)
-        if (syncDue) sync.syncData()
-        val updateDue = if (syncDue) libraryUpdateDue(now) else initialUpdateDue
-        if (updateDue && !libraryUpdater.isRunning && restrictionsMet()) {
+        if (libraryUpdateDue(now) && !libraryUpdater.isRunning && restrictionsMet()) {
             logcat { "Starting the scheduled library update" }
             libraryUpdater.start(manual = false)
         }
         if (autoBackup.isDue(now)) autoBackup.run()
-        // E-Hentai gallery updates, in place of EHentaiUpdateWorker: launched so long gallery
-        // rounds do not block subsequent checks in the 1-minute loop.
+        // Data sync on its interval, in place of SyncDataJob: after scheduled library updates and
+        // automatic backups so a slow sync server never delays them.
+        val sync = syncManager()
+        if (sync.isDue(now)) sync.syncData()
+        // E-Hentai gallery updates, in place of EHentaiUpdateWorker: launched under a SupervisorJob
+        // so long gallery rounds do not block the 1-minute loop and fatal VM errors still notify.
         if (ehJob?.isActive != true) {
-            ehJob = scope.launch {
-                zoukan.desktop.app.runCatchingCancellable { ehGalleryUpdater().runIfDue() }
-                    .onFailure {
-                        if (it is CancellationException) throw it
-                        logcat(LogPriority.WARN, it) { "Updating E-Hentai galleries failed" }
+            ehJob = scope.launch(SupervisorJob(scope.coroutineContext[Job])) {
+                try {
+                    zoukan.desktop.app.runCatchingCancellable { ehGalleryUpdater().runIfDue() }
+                        .onFailure {
+                            if (it is CancellationException) throw it
+                            logcat(LogPriority.WARN, it) { "Updating E-Hentai galleries failed" }
+                        }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (e.isVmFailure()) {
+                        stop()
+                        notifyStoppedOnce(e)
                     }
+                    e.rethrowIfVmFailure()
+                }
             }
         }
         // Tracker updates that failed (offline, site down), in place of DelayedTrackingUpdateJob

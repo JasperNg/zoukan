@@ -14,10 +14,13 @@ import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -32,6 +35,7 @@ import zoukan.desktop.backup.AutoBackup
 import zoukan.desktop.domain.RefreshManga
 import zoukan.desktop.exh.EhGalleryUpdater
 import zoukan.desktop.testing.Await
+import zoukan.desktop.testkit.TestPreferenceStore
 import zoukan.desktop.track.TrackChapters
 import java.io.InputStream
 import java.io.OutputStream
@@ -253,6 +257,35 @@ class BackgroundJobsLoopTest {
         uncaught.get() shouldBe null
         scope.cancel()
     }
+
+    @Test
+    fun `an OutOfMemoryError inside ehJob stops the loop, notifies onStopped once, and reaches the scope handler`() {
+        val preferences = mockk<LibraryPreferences> {
+            every { autoUpdateInterval() } returns mockk<Preference<Int>> { every { get() } returns 0 }
+        }
+        val ehUpdater = mockk<EhGalleryUpdater> {
+            coEvery { runIfDue() } throws OutOfMemoryError("Java heap space in ehJob")
+        }
+        val jobs = BackgroundJobs(
+            preferences,
+            mockk(relaxed = true),
+            mockk { every { isDue(any()) } returns false },
+            mockk { every { isInitialized } returns MutableStateFlow(true) },
+            onStopped = { stoppedMessages.incrementAndGet() },
+            syncManager = { mockk { every { isDue(any()) } returns false } },
+            ehGalleryUpdater = { ehUpdater },
+            trackChapters = { mockk(relaxed = true) },
+        )
+        jobs.start(scope)
+
+        runChecks(3)
+        scheduler.advanceUntilIdle()
+
+        stoppedMessages.get() shouldBe 1
+        jobs.isRunning shouldBe false
+        uncaught.get().shouldBeInstanceOf<OutOfMemoryError>()
+        scope.cancel()
+    }
 }
 
 class PowerStatusTest {
@@ -311,8 +344,10 @@ class PowerStatusTest {
 class BackgroundJobsTickTest {
 
     @Test
-    fun `tick runs syncData before starting scheduled libraryUpdater`() = runBlocking<Unit> {
-        val events = mutableListOf<String>()
+    fun `tick runs scheduled libraryUpdater and autoBackup before syncData so slow sync does not block them`() = runBlocking<Unit> {
+        val events = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val syncStarted = CompletableDeferred<Unit>()
+        val releaseSync = CompletableDeferred<Unit>()
         val preferences = mockk<LibraryPreferences> {
             every { autoUpdateInterval() } returns mockk<Preference<Int>> { every { get() } returns 12 }
             every { lastUpdatedTimestamp() } returns mockk<Preference<Long>> { every { get() } returns 0L }
@@ -325,14 +360,26 @@ class BackgroundJobsTickTest {
                 true
             }
         }
+        val autoBackup = mockk<AutoBackup> {
+            every { isDue(any()) } returns true
+            coEvery { run() } coAnswers {
+                events += "backup"
+                null
+            }
+        }
         val sync = mockk<SyncManager> {
             every { isDue(any()) } returns true
-            coEvery { syncData() } coAnswers { events += "sync" }
+            coEvery { syncData() } coAnswers {
+                events += "sync-start"
+                syncStarted.complete(Unit)
+                releaseSync.await()
+                events += "sync-end"
+            }
         }
         val jobs = BackgroundJobs(
             libraryPreferences = preferences,
             libraryUpdater = libraryUpdater,
-            autoBackup = mockk { every { isDue(any()) } returns false },
+            autoBackup = autoBackup,
             sourceManager = mockk { every { isInitialized } returns MutableStateFlow(true) },
             syncManager = { sync },
             ehGalleryUpdater = { mockk(relaxed = true) },
@@ -342,9 +389,20 @@ class BackgroundJobsTickTest {
         val scheduler = TestCoroutineScheduler()
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         try {
-            jobs.tick(scope, now = 20L * 60 * 60 * 1000)
-            events shouldBe listOf("sync", "update")
+            val tickJob = scope.launch {
+                jobs.tick(scope, now = 20L * 60 * 60 * 1000)
+            }
+            scheduler.runCurrent()
+            withTimeout(5_000) { syncStarted.await() }
+            // Library update and automatic backup ran before syncData suspended
+            events.toList() shouldBe listOf("update", "backup", "sync-start")
+
+            releaseSync.complete(Unit)
+            scheduler.runCurrent()
+            withTimeout(5_000) { tickJob.join() }
+            events.toList() shouldBe listOf("update", "backup", "sync-start", "sync-end")
         } finally {
+            releaseSync.complete(Unit)
             scope.cancel()
         }
     }
@@ -410,5 +468,24 @@ class BackgroundJobsTickTest {
             ehGate.complete(Unit)
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `concurrent NewUpdatesCounter increments do not lose updates`() = runBlocking<Unit> {
+        val prefs = LibraryPreferences(TestPreferenceStore())
+        val workers = 4
+        val perWorker = 500
+        val ready = CountDownLatch(workers)
+        List(workers) {
+            launch(Dispatchers.IO) {
+                ready.countDown()
+                ready.await()
+                repeat(perWorker) {
+                    NewUpdatesCounter.add(prefs, 1)
+                }
+            }
+        }.joinAll()
+
+        prefs.newUpdatesCount().get() shouldBe workers * perWorker
     }
 }

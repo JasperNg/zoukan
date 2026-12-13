@@ -66,6 +66,19 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Synchronizes read-modify-write updates to `newUpdatesCount` across concurrent updaters. */
+internal object NewUpdatesCounter {
+    private val lock = Any()
+
+    fun add(preferences: LibraryPreferences, delta: Int) {
+        if (delta <= 0) return
+        synchronized(lock) {
+            val pref = preferences.newUpdatesCount()
+            pref.set(pref.get() + delta)
+        }
+    }
+}
+
 /**
  * The library update: the Android app's LibraryUpdateJob for desktop. It checks the library's
  * entries for new chapters with the same category and skip rules, up to five sources at once and one
@@ -278,7 +291,7 @@ class LibraryUpdater(
                             queued += toDownload.size
                             withNew += result.manga
                         }
-                        synchronized(lock) { preferences.newUpdatesCount().set(preferences.newUpdatesCount().get() + newOnes.size) }
+                        NewUpdatesCounter.add(preferences, newOnes.size)
                     }
                     try {
                         errors.clear(manga.id)

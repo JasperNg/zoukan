@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import logcat.LogPriority
 import mihon.domain.source.interactor.UpdateMangaFromRemote
-import tachiyomi.core.common.preference.getAndSet
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.chapter.model.Chapter
@@ -26,6 +25,7 @@ import tachiyomi.domain.source.service.SourceManager
 import xyz.nulldev.androidcompat.util.rethrowIfVmFailure
 import zoukan.desktop.backup.RestoreGate
 import zoukan.desktop.compat.localized
+import zoukan.desktop.library.NewUpdatesCounter
 import zoukan.desktop.library.PowerStatus
 import zoukan.desktop.tray.Notifications
 import zoukan.i18n.desktop.DMR
@@ -159,10 +159,10 @@ class EhGalleryUpdater(
                     if (chapters.isEmpty()) return@unlessRestoring GalleryResult.DONE
                     val (acceptedRoot, discardedRoots, exhNew) = updateHelper.findAcceptedRootAndDiscardOthers(manga.source, chapters)
                     if (new.isNotEmpty() && manga.id == acceptedRoot.manga.id) {
-                        libraryPreferences.newUpdatesCount().getAndSet { it + new.size }
+                        NewUpdatesCounter.add(libraryPreferences, new.size)
                         updatedManga += acceptedRoot.manga to new
                     } else if (exhNew.isNotEmpty() && updatedManga.none { it.first.id == acceptedRoot.manga.id }) {
-                        libraryPreferences.newUpdatesCount().getAndSet { it + exhNew.size }
+                        NewUpdatesCounter.add(libraryPreferences, exhNew.size)
                         updatedManga += acceptedRoot.manga to exhNew
                     }
                     modified += acceptedRoot.manga.id
