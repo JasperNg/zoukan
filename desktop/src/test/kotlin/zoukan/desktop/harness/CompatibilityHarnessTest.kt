@@ -396,6 +396,162 @@ class WiringProbeTest {
     }
 }
 
+class ExtensionLiveE2EVerdictTest {
+
+    private fun passingRow(pkg: String) = CompatibilityHarness.Row(
+        pkg = pkg,
+        version = "1.0.0",
+        install = "ok (jar)",
+        source = "$pkg (en)",
+        popular = "ok 20",
+        latest = "ok 20",
+        search = "ok 5",
+        details = "ok",
+        chapters = "ok 10",
+        pages = "ok 15",
+        image = "ok image/webp 40 KB 800x1200",
+    )
+
+    @Test
+    fun `all passing rows produce no failures`() {
+        val rows = listOf(passingRow("all.mangadex"), passingRow("en.mangapill"))
+        ExtensionLiveE2EVerdict.evaluate(rows, narrowed = false).shouldBeEmpty()
+        ExtensionLiveE2EVerdict.evaluate(rows, narrowed = true).shouldBeEmpty()
+    }
+
+    @Test
+    fun `linkage or DI error fails even when most extensions pass`() {
+        val rows = listOf(
+            passingRow("all.mangadex"),
+            passingRow("all.webtoons"),
+            passingRow("all.mangaplus"),
+            CompatibilityHarness.Row(
+                pkg = "en.broken",
+                install = "ok (jar)",
+                popular = "fail",
+                error = "popular: NoSuchMethodError: missing method",
+            ),
+        )
+        val failures = ExtensionLiveE2EVerdict.evaluate(rows, narrowed = false)
+        failures.any { "en.broken" in it && "NoSuchMethodError" in it } shouldBe true
+    }
+
+    @Test
+    fun `undecodable image fails even when most extensions pass`() {
+        val rows = listOf(
+            passingRow("all.mangadex"),
+            passingRow("all.webtoons"),
+            passingRow("all.mangaplus"),
+            passingRow("en.badimage").copy(image = "undecodable image/avif: unsupported"),
+        )
+        val failures = ExtensionLiveE2EVerdict.evaluate(rows, narrowed = false)
+        failures.any { "en.badimage" in it && "undecodable" in it } shouldBe true
+    }
+
+    @Test
+    fun `install failure fails immediately`() {
+        val rows = listOf(
+            passingRow("all.mangadex"),
+            passingRow("all.webtoons"),
+            CompatibilityHarness.Row(pkg = "en.missing", error = "not in store"),
+        )
+        val failures = ExtensionLiveE2EVerdict.evaluate(rows, narrowed = false)
+        failures.any { "en.missing" in it && "install failed" in it } shouldBe true
+    }
+
+    @Test
+    fun `cloudflare-blocked extensions are excluded from default pass threshold`() {
+        val cfBlocked = CompatibilityHarness.Row(
+            pkg = "en.cf",
+            install = "ok (jar)",
+            popular = "fail",
+            error = "popular: Failed to bypass Cloudflare",
+        )
+        val siteDown = CompatibilityHarness.Row(
+            pkg = "en.down",
+            install = "ok (jar)",
+            popular = "fail",
+            error = "popular: HTTP 503",
+        )
+        ExtensionLiveE2EVerdict.evaluate(listOf(passingRow("all.mangadex"), siteDown, cfBlocked), narrowed = false)
+            .shouldBeEmpty()
+
+        val tooManyFailing = ExtensionLiveE2EVerdict.evaluate(
+            listOf(passingRow("all.mangadex"), siteDown, siteDown.copy(pkg = "en.down2"), cfBlocked),
+            narrowed = false,
+        )
+        tooManyFailing.any { "Only 1 of 3" in it } shouldBe true
+    }
+
+    @Test
+    fun `narrowed run requires every non-cloudflare extension to pass`() {
+        val rows = listOf(
+            passingRow("all.mangadex"),
+            CompatibilityHarness.Row(
+                pkg = "en.down",
+                install = "ok (jar)",
+                popular = "fail",
+                error = "popular: HTTP 503",
+            ),
+        )
+        val failures = ExtensionLiveE2EVerdict.evaluate(rows, narrowed = true)
+        failures.any { "Only 1 of 2" in it && "required 2" in it } shouldBe true
+    }
+
+    @Test
+    fun `empty or all-cloudflare results fail clearly`() {
+        ExtensionLiveE2EVerdict.evaluate(emptyList(), narrowed = false) shouldContainExactly listOf("No extensions were checked")
+
+        val cfBlocked = CompatibilityHarness.Row(
+            pkg = "all.kagane",
+            install = "ok (jar)",
+            popular = "fail",
+            error = "popular: Failed to bypass Cloudflare on kagane.moe",
+        )
+        ExtensionLiveE2EVerdict.evaluate(listOf(cfBlocked), narrowed = false)
+            .any { "All 1 extensions required manual Cloudflare bypass" in it } shouldBe true
+    }
+
+    @Test
+    fun `linkage errors in latest search or image and cloudflare in image are detected`() {
+        val linkageInSearch = passingRow("en.searchbroken").copy(
+            search = "fail: NoClassDefFoundError: missing/Helper",
+        )
+        val cloudflareInImage = passingRow("en.cfimage").copy(
+            image = "fail: IOException: Failed to bypass Cloudflare on example.org",
+        )
+        val httpErrorInImage = passingRow("en.httpimage").copy(
+            image = "HTTP 403",
+        )
+
+        val failures = ExtensionLiveE2EVerdict.evaluate(
+            listOf(passingRow("all.mangadex"), linkageInSearch, cloudflareInImage, httpErrorInImage),
+            narrowed = false,
+        )
+        failures.any { "en.searchbroken" in it && "NoClassDefFoundError" in it } shouldBe true
+        // cfimage is excluded from nonCloudflare; 2 of the remaining 3 pass end to end (threshold 2),
+        // so only linkageInSearch fails without failing on cfimage.
+        failures.none { "en.cfimage" in it } shouldBe true
+
+        val narrowedHttpImage = ExtensionLiveE2EVerdict.evaluate(
+            listOf(passingRow("all.mangadex"), httpErrorInImage),
+            narrowed = true,
+        )
+        narrowedHttpImage.any { "en.httpimage: HTTP 403" in it } shouldBe true
+    }
+
+    @Test
+    fun `minPassOverride enforces exact threshold without trailing colon when all non-cloudflare pass`() {
+        val rows = listOf(passingRow("all.mangadex"), passingRow("all.webtoons"))
+        ExtensionLiveE2EVerdict.evaluate(rows, narrowed = false, minPassOverride = 2).shouldBeEmpty()
+
+        val failures = ExtensionLiveE2EVerdict.evaluate(rows, narrowed = false, minPassOverride = 3)
+        failures shouldContainExactly listOf(
+            "Only 2 of 2 non-Cloudflare extensions passed end to end (required 3)",
+        )
+    }
+}
+
 private fun testExtensionStore(): ExtensionStore {
     val store = mockk<ExtensionStore>()
     every { store.name } returns "Test store"

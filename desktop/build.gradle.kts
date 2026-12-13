@@ -525,6 +525,34 @@ val extensionWiringTest = tasks.register("extensionWiringTest") {
     dependsOn(extensionWiringStoreTests.filterIndexed { i, _ -> extensionWiringStores[i] in selectedWiringStores })
 }
 
+// Runs live network end-to-end extension checks via CompatibilityHarness on Windows only
+// (ExtensionLiveE2ETest skips itself on non-Windows OSes):
+//   ./gradlew :desktop:extensionLiveTest
+val extensionLiveTest = tasks.register<Test>("extensionLiveTest") {
+    group = "verification"
+    description = "Runs live network end-to-end extension checks on Windows (CompatibilityHarness DEFAULT_PACKAGES)"
+    testClassesDirs = sourceSets.test.get().output.classesDirs
+    classpath = sourceSets.test.get().runtimeClasspath.minus(testStandins.output)
+    useJUnitPlatform()
+    filter { includeTestsMatching("*ExtensionLiveE2ETest") }
+    include("**/ExtensionLiveE2ETest.class")
+    systemProperty("zoukan.e2e.live", "true")
+    systemProperty("zoukan.fileSecrets", "true")
+    listOf("zoukan.e2e.store", "zoukan.e2e.package", "zoukan.e2e.minPass").forEach { name ->
+        providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
+    }
+    systemProperty("kotlinx.coroutines.fast.service.loader", "false")
+    systemProperty("user.language", "en")
+    systemProperty("junit.jupiter.execution.timeout.default", "45m")
+    maxHeapSize = "2g"
+    // Live data: never up to date
+    outputs.upToDateWhen { false }
+    testLogging {
+        showStandardStreams = true
+        events("passed", "skipped", "failed")
+    }
+}
+
 // The user journeys drive the real UI against a local fixture server (src/test/kotlin/zoukan/
 // desktop/e2e): browse a source, read every image format and check the pages drew, change a
 // source's settings, download chapters and read them offline, back up and restore. They need no

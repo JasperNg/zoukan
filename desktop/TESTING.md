@@ -11,6 +11,7 @@ repository root. On Windows, use `gradlew.bat`.
 | Wiring | `:desktop:wiringTest` | Code that compiles but crashes when it runs: a missing Injekt registration (`InjektRegistrationsTest`), runtime start (`ZoukanRuntimeStartTest`), a screen or dialog that throws when it opens (`ScreenSmokeTest`). | Every build: `check`, and so `build`, depends on it. CI runs it under `xvfb-run -a` on Linux. |
 | Journeys | `:desktop:journeyTest` | Broken user flows: browse, read, download, back up, change source settings. Runs offline against a local fixture server. | On Windows on every pull request and every push to master that changes code (the `journeys` job in `.github/workflows/ci.yml`, see [On GitHub](#on-github)), and on demand. |
 | Extension wiring | `:desktop:extensionWiringTest` | Downloads every extension of the sample stores and checks it loads on the desktop. | Every night on Windows and macOS in `.github/workflows/nightly.yml` (see [On GitHub](#on-github)), and on demand. |
+| Live E2E (Windows) | `:desktop:extensionLiveTest` | Installs `CompatibilityHarness.DEFAULT_PACKAGES` (20 extensions) and runs popular, latest, search, details, chapters, pages, and first-page image decoding against live sites (`Platform.current == Platform.WINDOWS` only; deletes all downloaded jars/caches in `finally`). | On Windows nightly (`.github/workflows/nightly.yml`) and on demand on Windows. |
 | Android compile and unit tests | `:app:compileDebugKotlin` and `compileAndroidMain` of `:data`, `:domain`, `:core:common`, `:source-api`, then `:app:testDebugUnitTest` and `:domain:testAndroidHostTest` | A desktop change to shared Android code (`app/.../data/track/`, `data/`, `domain/`) that breaks the Android build or the Android app's unit tests (they run on the JVM, not on a device). | Every pull request and every push to master: the "Android compile and unit tests" job in `.github/workflows/ci.yml`, described in the comment above it. Locally it needs `ANDROID_HOME` set to an Android SDK. |
 
 Use the cheapest tier that can catch the bug:
@@ -63,6 +64,7 @@ the macOS marks) therefore fails the pull request, not the first master run afte
 ./gradlew :desktop:journeyTest                       # every offline journey
 ./gradlew :desktop:journeyTest --tests "*BrowseAndReadJourneyTest"
 ./gradlew :desktop:extensionWiringTest               # every extension of each sample store
+./gradlew :desktop:extensionLiveTest                 # Windows only: live E2E across 20 default extensions
 ```
 
 Notes:
@@ -447,6 +449,19 @@ index is a stub.
 ```bash
 ./gradlew :desktop:extensionWiringTest -Pzoukan.e2e.stores=yuzono
 ./gradlew :desktop:extensionWiringTest -Pzoukan.e2e.stores=keiyoushi -Pzoukan.e2e.package=en.mangapill,all.webtoons
+```
+
+`extensionLiveTest` (`ExtensionLiveE2ETest`) runs `CompatibilityHarness` against live sites across
+`CompatibilityHarness.DEFAULT_PACKAGES` (20 extensions). It skips itself on macOS and Linux
+(`assumeTrue(Platform.current == Platform.WINDOWS)`), wipes its temporary data folder (downloaded jars, HTTP caches,
+and browser state) in `finally`, and writes its report to
+`desktop/build/reports/e2e/extensions-live-<store>.md`. It fails on any install failure, linkage or
+Injekt error, undecodable image, or when fewer than half of non-Cloudflare extensions pass (all
+non-Cloudflare extensions when narrowed with `-Pzoukan.e2e.package`):
+
+```powershell
+.\gradlew.bat :desktop:extensionLiveTest
+.\gradlew.bat :desktop:extensionLiveTest -Pzoukan.e2e.package=all.mangadex,en.mangapill
 ```
 
 The live harness (`./gradlew :desktop:runTools --args="harness --store <url>"`) lives in `tools`

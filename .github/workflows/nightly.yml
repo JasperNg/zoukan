@@ -1,7 +1,7 @@
-# The nightly extension wiring check on GitHub, every night and when someone asks. On Windows and
-# macOS it installs every extension of each sample store and checks it is wired up on the desktop
-# (:desktop:extensionWiringTest). Nothing is packaged or signed here; desktop-build.yml makes the
-# installers.
+# The nightly extension wiring and Windows live E2E checks on GitHub, every night and when someone asks.
+# On Windows and macOS it installs every extension of each sample store and checks it is wired up on the
+# desktop (:desktop:extensionWiringTest), and on Windows it also runs :desktop:extensionLiveTest against live
+# sites. Nothing is packaged or signed here; desktop-build.yml makes the installers.
 #
 # It runs on master every night (only in the main repository, not in forks) and reports to the
 # nightly-failure issue. It does not gate a merge or a release. Start it by hand from the Actions
@@ -62,9 +62,40 @@ jobs:
             desktop/build/test-results/
             desktop/build/reports/e2e/
 
+  live-e2e:
+    name: Live E2E (windows-2025-vs2026)
+    # Forks inherit the schedule; only the main repository runs it
+    if: github.event_name != 'schedule' || !github.event.repository.fork
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-zoukan
+        with:
+          # The nightly never writes the shared cache
+          cache-read-only: 'true'
+
+      - name: Live E2E
+        run: ./gradlew :desktop:extensionLiveTest
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-live-e2e-windows-2025-vs2026
+          retention-days: 14
+          if-no-files-found: ignore
+          path: |
+            desktop/build/reports/tests/extensionLiveTest/
+            desktop/build/test-results/extensionLiveTest/
+            desktop/build/reports/e2e/
+
   notify:
     name: Report to the nightly-failure issue
-    needs: [extension-wiring]
+    needs: [extension-wiring, live-e2e]
     # Reports every scheduled run (main repository only), and a dispatch when it asks for it
     if: always() && ((github.event_name == 'schedule' && !github.event.repository.fork) || inputs.notify)
     runs-on: ubuntu-26.04
@@ -82,12 +113,13 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REF: ${{ github.ref_name }}
           WIRING: ${{ needs.extension-wiring.result }}
+          LIVE_E2E: ${{ needs.live-e2e.result }}
         run: |
           set -euo pipefail
           gh label create nightly-failure --color B60205 --description "The nightly workflow failed" 2>/dev/null || true
           issue=$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')
 
-          if [ "$WIRING" = "success" ]; then
+          if [ "$WIRING" = "success" ] && [ "$LIVE_E2E" = "success" ]; then
             if [ -n "$issue" ]; then
               gh issue close "$issue" --comment "The nightly passed again on $REF: $RUN_URL"
             fi
@@ -98,7 +130,7 @@ jobs:
           failed=$(gh run view "$RUN_ID" --json jobs \
             --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | "- \(.name): \(.conclusion)"')
           if [ -z "$failed" ]; then
-            failed="- (none listed; extension-wiring=$WIRING)"
+            failed="- (none listed; extension-wiring=$WIRING, live-e2e=$LIVE_E2E)"
           fi
           body=$(cat <<EOF
           The nightly failed on \`$REF\`: $RUN_URL
@@ -106,9 +138,9 @@ jobs:
           Failed jobs:
           $failed
 
-          Where to look (artifacts nightly-extension-wiring-windows-2025-vs2026, nightly-extension-wiring-macos-26):
-          - Our side: the "Missing APIs" section of e2e/extensions-wiring-*.md.
-          - Possibly the site: extension download errors. Re-run once before treating these as ours.
+          Where to look (artifacts nightly-extension-wiring-windows-2025-vs2026, nightly-extension-wiring-macos-26, nightly-live-e2e-windows-2025-vs2026):
+          - Our side: the "Missing APIs" section of e2e/extensions-wiring-*.md, or linkage/decode failures in e2e/extensions-live-*.md.
+          - Possibly the site: extension download or site errors. Re-run once before treating these as ours.
           EOF
           )
           if [ -n "$issue" ]; then
