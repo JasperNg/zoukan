@@ -42,6 +42,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -240,8 +244,14 @@ fun LibraryContent(
     val display = settings.display
     if (display == LibraryDisplayMode.List) {
         val listState = rememberLazyListState()
+        var lastQuery by rememberSaveable { mutableStateOf(searchQuery) }
         // A new search starts at the top, where the global search row is
-        LaunchedEffect(searchQuery) { listState.scrollToItem(0) }
+        LaunchedEffect(searchQuery) {
+            if (searchQuery != lastQuery) {
+                lastQuery = searchQuery
+                listState.scrollToItem(0)
+            }
+        }
         LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(vertical = 8.dp)) {
             if (searchQuery.isNotEmpty()) {
                 item(key = "library-global-search") { GlobalSearchItem(searchQuery, onGlobalSearch, Modifier.fillMaxWidth()) }
@@ -255,7 +265,13 @@ fun LibraryContent(
     val panorama = display == LibraryDisplayMode.ComfortableGridPanorama
     val columns = if (settings.columns > 0) GridCells.Fixed(settings.columns) else GridCells.Adaptive(if (panorama) 260.dp else 160.dp)
     val gridState = rememberLazyGridState()
-    LaunchedEffect(searchQuery) { gridState.scrollToItem(0) }
+    var lastQuery by rememberSaveable { mutableStateOf(searchQuery) }
+    LaunchedEffect(searchQuery) {
+        if (searchQuery != lastQuery) {
+            lastQuery = searchQuery
+            gridState.scrollToItem(0)
+        }
+    }
     LazyVerticalGrid(
         columns = columns,
         modifier = Modifier.fillMaxSize(),

@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -658,29 +659,32 @@ object HomeScreen : cafe.adriel.voyager.core.screen.Screen {
                     }
                 }
             }
+            val tabStateHolder = rememberSaveableStateHolder()
             Box(Modifier.weight(1f).fillMaxHeight()) {
-                when (tab) {
-                    HomeTab.Library -> {
-                        val library = rememberScreenModel { LibraryScreenModel() }
-                        // ZOUKAN -->
-                        DisposableEffect(home, library) {
-                            val unbind = home.bindLibrarySearch { query ->
-                                tabs.select(HomeTab.Library)
-                                library.search(query)
+                tabStateHolder.SaveableStateProvider(tab) {
+                    when (tab) {
+                        HomeTab.Library -> {
+                            val library = rememberScreenModel { LibraryScreenModel() }
+                            // ZOUKAN -->
+                            DisposableEffect(home, library) {
+                                val unbind = home.bindLibrarySearch { query ->
+                                    tabs.select(HomeTab.Library)
+                                    library.search(query)
+                                }
+                                onDispose(unbind)
                             }
-                            onDispose(unbind)
+                            // ZOUKAN <--
+                            LibraryTab(library)
                         }
-                        // ZOUKAN <--
-                        LibraryTab(library)
+                        HomeTab.Updates -> UpdatesTab(rememberScreenModel { UpdatesScreenModel() })
+                        HomeTab.History -> HistoryTab(rememberScreenModel { HistoryScreenModel() })
+                        HomeTab.Browse -> BrowseTab(
+                            rememberScreenModel { BrowseScreenModel() },
+                            rememberScreenModel { zoukan.desktop.ui.browse.FeedScreenModel() },
+                            rememberScreenModel { zoukan.desktop.ui.browse.MigrateSourcesModel() },
+                        )
+                        HomeTab.More -> MoreTab()
                     }
-                    HomeTab.Updates -> UpdatesTab(rememberScreenModel { UpdatesScreenModel() })
-                    HomeTab.History -> HistoryTab(rememberScreenModel { HistoryScreenModel() })
-                    HomeTab.Browse -> BrowseTab(
-                        rememberScreenModel { BrowseScreenModel() },
-                        rememberScreenModel { zoukan.desktop.ui.browse.FeedScreenModel() },
-                        rememberScreenModel { zoukan.desktop.ui.browse.MigrateSourcesModel() },
-                    )
-                    HomeTab.More -> MoreTab()
                 }
             }
         }

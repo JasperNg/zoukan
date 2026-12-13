@@ -4,7 +4,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -12,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.rightClick
@@ -19,6 +24,7 @@ import androidx.compose.ui.test.runDesktopComposeUiTest
 import cafe.adriel.voyager.navigator.Navigator
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.floats.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
@@ -52,6 +58,8 @@ import tachiyomi.domain.category.interactor.RenameCategory
 import tachiyomi.domain.category.interactor.ReorderCategory
 import tachiyomi.domain.category.interactor.SetMangaCategories
 import tachiyomi.domain.download.service.DownloadPreferences
+import tachiyomi.domain.library.model.LibraryDisplayMode
+import tachiyomi.domain.library.model.LibraryManga
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.libraryUpdateError.interactor.DeleteLibraryUpdateErrors
 import tachiyomi.domain.libraryUpdateError.interactor.GetLibraryUpdateErrorWithRelations
@@ -60,6 +68,7 @@ import tachiyomi.domain.libraryUpdateErrorMessage.interactor.GetLibraryUpdateErr
 import tachiyomi.domain.libraryUpdateErrorMessage.interactor.InsertLibraryUpdateErrorMessages
 import tachiyomi.domain.manga.interactor.GetCustomMangaInfo
 import tachiyomi.domain.manga.interactor.GetManga
+import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_delete
@@ -381,6 +390,115 @@ class LibraryAndCategoriesBehaviorTest {
             waitForIdle()
             onNodeWithText("OK").performClick()
             confirmed shouldBe 1
+        }
+    }
+
+    @Nested
+    inner class LibraryScrollPreservation {
+
+        @JvmField
+        @RegisterExtension
+        val injekt = FreshInjekt()
+
+        @TempDir
+        lateinit var temp: File
+
+        @BeforeEach
+        fun setUp() {
+            Images.init(File(temp, "covers"))
+            Injekt.addSingleton(mockk<GetCustomMangaInfo> { every { this@mockk.get(any()) } returns null })
+        }
+
+        private fun sampleItems(count: Int = 80): List<LibraryScreenModel.Item> = (1L..count).map { id ->
+            LibraryScreenModel.Item(
+                library = LibraryManga(
+                    manga = Manga.create().copy(id = id, ogTitle = "Entry $id"),
+                    categories = listOf(0L),
+                    totalChapters = 0,
+                    readCount = 0,
+                    bookmarkCount = 0,
+                    bookmarkReadCount = 0,
+                    chapterFlags = 0,
+                    latestUpload = 0,
+                    chapterFetchedAt = 0,
+                    lastRead = 0,
+                ),
+                downloadCount = 0,
+                sourceName = "Test",
+                language = "",
+                isLocal = false,
+            )
+        }
+
+        @Test
+        fun `list mode preserves scroll across tab switches and resets only when search query changes`() {
+            assertScrollPreservedAcrossTabSwitch(LibraryDisplayMode.List)
+        }
+
+        @Test
+        fun `grid mode preserves scroll across tab switches and resets only when search query changes`() {
+            assertScrollPreservedAcrossTabSwitch(LibraryDisplayMode.CompactGrid)
+        }
+
+        private fun assertScrollPreservedAcrossTabSwitch(mode: LibraryDisplayMode) = runDesktopComposeUiTest {
+            val items = sampleItems()
+            val settings = LibraryScreenModel.Settings(
+                displayPrefs = LibraryScreenModel.DisplayPrefs(mode = mode),
+                badgePrefs = LibraryScreenModel.BadgePrefs(unread = false, source = false, language = false),
+            )
+            var tab by mutableStateOf("library")
+            var query by mutableStateOf("")
+            setContent {
+                val holder = rememberSaveableStateHolder()
+                holder.SaveableStateProvider(tab) {
+                    if (tab == "library") {
+                        LibraryContent(
+                            items = items,
+                            settings = settings,
+                            selection = emptySet(),
+                            onClick = { _, _ -> },
+                            onContinue = {},
+                            contextMenu = { _, _ -> },
+                            searchQuery = query,
+                        )
+                    } else {
+                        Text("Other tab")
+                    }
+                }
+            }
+            waitForIdle()
+
+            fun scrollValue(): Float =
+                onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+
+            onNode(hasScrollToIndexAction()).performScrollToIndex(50)
+            waitForIdle()
+            val scrolled = scrollValue()
+            scrolled shouldBeGreaterThan 0f
+
+            // Switching tabs and returning with the same query keeps the scroll position
+            tab = "other"
+            waitForIdle()
+            onNodeWithText("Other tab").assertExists()
+            tab = "library"
+            waitForIdle()
+            scrollValue() shouldBe scrolled
+
+            // Changing the search query scrolls back to the top
+            query = "Entry"
+            waitForIdle()
+            scrollValue() shouldBe 0f
+
+            // Scrolling within a non-empty search query also survives tab switches
+            onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+            waitForIdle()
+            val searchScrolled = scrollValue()
+            searchScrolled shouldBeGreaterThan 0f
+            tab = "other"
+            waitForIdle()
+            tab = "library"
+            waitForIdle()
+            scrollValue() shouldBe searchScrolled
         }
     }
 
