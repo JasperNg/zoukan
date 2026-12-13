@@ -174,6 +174,7 @@ private fun AddTagDialog(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text(localized(DMR.strings.add_tag)) },
         text = {
+            LaunchedEffect(focusRequester) { runCatching { focusRequester.requestFocus() } }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // SY's warning: matches are exact, namespaced tags as E-Hentai writes them
                 Text(
@@ -208,5 +209,4 @@ private fun AddTagDialog(onDismiss: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) } },
     )
-    LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
 }

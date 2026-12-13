@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onFirst
@@ -259,6 +260,7 @@ class LibraryAndCategoriesBehaviorTest {
                 // Empty name: Enter does not submit or dismiss
                 onNodeWithTag("category-add").performClick()
                 waitForIdle()
+                onNodeWithTag("category-name").assertIsFocused()
                 onNodeWithTag("category-name").performKeyInput { pressKey(Key.Enter) }
                 waitForIdle()
                 onNodeWithTag("category-name").assertExists()
@@ -302,6 +304,7 @@ class LibraryAndCategoriesBehaviorTest {
                 // Blank tag: Enter does not submit or dismiss
                 onNodeWithText(localized(DMR.strings.add_a_tag)).performClick()
                 waitForIdle()
+                onNodeWithTag("sort-tag-name").assertIsFocused()
                 onNodeWithTag("sort-tag-name").performKeyInput { pressKey(Key.Enter) }
                 waitForIdle()
                 onNodeWithText(localized(DMR.strings.add_tag)).assertExists()

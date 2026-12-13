@@ -376,6 +376,7 @@ private fun CategoryNameDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
+            LaunchedEffect(focusRequester) { runCatching { focusRequester.requestFocus() } }
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
@@ -405,5 +406,4 @@ private fun CategoryNameDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) } },
     )
-    LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
 }
