@@ -2,13 +2,13 @@ package zoukan.desktop.ui.settings
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
@@ -104,23 +104,27 @@ object ClearDatabaseScreen : Screen {
             when {
                 items == null -> LoadingScreen()
                 items.isEmpty() -> EmptyScreen(localized(MR.strings.database_clean))
-                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    LazyColumn(Modifier.widthIn(max = Spacing.SettingsPageMaxWidth).fillMaxSize()) {
-                        items(items, key = { it.id }) { item ->
-                            Row(
-                                Modifier.fillMaxWidth().clickable { model.toggle(item.id) }.padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(item.name, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        localized(DMR.strings.non_library_entries_in_database, item.count),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Checkbox(checked = item.id in state.selection, onCheckedChange = { model.toggle(item.id) })
+                else -> LazyColumn(Modifier.fillMaxSize()) {
+                    items(items, key = { it.id }) { item ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .wrapContentWidth(Alignment.CenterHorizontally)
+                                .widthIn(max = Spacing.SettingsPageMaxWidth)
+                                .fillMaxWidth()
+                                .clickable { model.toggle(item.id) }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(item.name, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    localized(DMR.strings.non_library_entries_in_database, item.count),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
+                            Checkbox(checked = item.id in state.selection, onCheckedChange = { model.toggle(item.id) })
                         }
                     }
                 }

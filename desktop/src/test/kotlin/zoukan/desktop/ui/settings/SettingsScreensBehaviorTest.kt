@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -21,7 +22,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
@@ -39,6 +42,8 @@ import exh.favorites.FavoritesSyncHelper
 import exh.favorites.FavoritesSyncStatus
 import exh.pref.DelegateSourcePreferences
 import exh.source.ExhPreferences
+import io.kotest.matchers.floats.shouldBeGreaterThan
+import io.kotest.matchers.floats.shouldBeLessThan
 import io.kotest.matchers.floats.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import io.mockk.every
@@ -282,21 +287,39 @@ class SettingsScreensBehaviorTest {
     }
 
     @Test
-    fun `ClearDatabaseScreen constrains list width to SettingsPageMaxWidth on wide windows`() {
+    fun `ClearDatabaseScreen constrains row width to SettingsPageMaxWidth while allowing margin scrolling on wide windows`() {
         Injekt.addSingleton(
             mockk<DatabaseHandler>(relaxed = true) {
                 every { subscribeToList<GetSourceIdsWithNonLibraryManga>(any()) } returns
-                    MutableStateFlow(listOf(GetSourceIdsWithNonLibraryManga(1L, 3L)))
+                    MutableStateFlow((1L..20L).map { GetSourceIdsWithNonLibraryManga(it, 3L) })
             },
         )
-        runDesktopComposeUiTest(width = 1400, height = 800) {
+        runDesktopComposeUiTest(width = 1400, height = 400) {
             setContent { Navigator(ClearDatabaseScreen) }
             waitUntil(timeoutMillis = 5_000) {
                 onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty()
             }
             val listBounds = onNode(hasScrollAction()).fetchSemanticsNode().boundsInRoot
             val maxPx = with(density) { Spacing.SettingsPageMaxWidth.toPx() }
-            listBounds.width shouldBeLessThanOrEqual maxPx + 1f
+            listBounds.width shouldBeGreaterThan maxPx
+
+            val rowBounds = onNodeWithText("1").fetchSemanticsNode().boundsInRoot
+            rowBounds.width shouldBeLessThanOrEqual maxPx + 1f
+            rowBounds.left shouldBeGreaterThan 10f
+
+            val beforeTop = rowBounds.top
+            onRoot().performMouseInput {
+                moveTo(Offset(10f, listBounds.center.y))
+                repeat(5) { scroll(10f) }
+            }
+            waitForIdle()
+
+            val afterNodes = onAllNodesWithText("1").fetchSemanticsNodes()
+            if (afterNodes.isEmpty()) {
+                afterNodes.isEmpty() shouldBe true
+            } else {
+                afterNodes.first().boundsInRoot.top shouldBeLessThan beforeTop
+            }
         }
     }
 
