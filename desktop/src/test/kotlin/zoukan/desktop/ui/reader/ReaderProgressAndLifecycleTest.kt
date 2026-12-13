@@ -18,6 +18,7 @@ import io.kotest.assertions.withClue
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.types.shouldBeInstanceOf
@@ -389,6 +390,38 @@ class ReaderProgressAndLifecycleTest {
             row.read shouldBe true
             row.lastPageRead shouldBe (PAGES - 1).toLong()
             historyUpdates.map { it.chapterId } shouldContain chapter.id
+        }
+
+        @Test
+        fun `onDispose releases decoded page images while preserving page bytes for pending exports`() = runBlocking<Unit> {
+            val row = ChapterRow()
+            val folder = chapterFolder(PAGES)
+            val screen = TestScreen("reader-dispose-release-${UUID.randomUUID()}")
+            val model = withContext(Dispatchers.Main) { registerReaderModel(screen) { newModel(row, folder) } }
+            withTimeout(10_000) {
+                model.state.first { it.pages.size == PAGES }
+                model.state.value.pages[0].state.first { it is ReaderPage.State.Ready }
+                model.state.value.pages[1].state.first { it is ReaderPage.State.Ready }
+            }
+
+            val page0 = model.state.value.pages[0]
+            val page1 = model.state.value.pages[1]
+            val image0 = (page0.state.value as ReaderPage.State.Ready).image
+            val image1 = (page1.state.value as ReaderPage.State.Ready).image
+            val bytes0 = page0.bytes.shouldNotBeNull().copyOf()
+            // Simulate page 1 still drawn during screen fade-out
+            image1.attach()
+
+            withContext(Dispatchers.Main) { ScreenModelStore.onDispose(screen) }
+
+            page0.state.value shouldBe ReaderPage.State.Queued
+            image0.slices.shouldBeEmpty()
+            page0.bytes.shouldNotBeNull().contentEquals(bytes0) shouldBe true
+
+            page1.state.value shouldBe ReaderPage.State.Queued
+            image1.slices.isNotEmpty() shouldBe true
+            image1.detach()
+            image1.slices.shouldBeEmpty()
         }
     }
 

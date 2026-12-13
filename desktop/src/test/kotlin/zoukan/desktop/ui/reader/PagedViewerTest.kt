@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.core.model.screenModelScope
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.comparables.shouldBeGreaterThan
 import io.kotest.matchers.floats.shouldBeWithinPercentageOf
 import io.kotest.matchers.nulls.shouldBeNull
@@ -34,8 +35,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -1178,6 +1181,34 @@ class PagedViewerTest {
             FrameTimeline.priorFrame(2, 0, required, restoresPrevious) shouldBe -1
             FrameTimeline.priorFrame(1, 3, required, restoresPrevious) shouldBe -1
             FrameTimeline.priorFrame(1, -1, required, restoresPrevious) shouldBe -1
+        }
+
+        @Test
+        fun `releasing an animated page closes its animation once unused and stops playback safely`() {
+            val page = PageImage.decode(gif(listOf(java.awt.Color.RED, java.awt.Color.GREEN), delayCs = 1))
+            val animation = page.animation.shouldNotBeNull()
+            page.attach()
+            page.release()
+            // Still attached to a fading view: slices remain available until detach
+            page.slices.size shouldBe 1
+            animation.advance() shouldBe true
+
+            page.detach()
+            page.slices.shouldBeEmpty()
+            animation.advance() shouldBe false
+            // Idempotent close
+            animation.close()
+
+            // Concurrent close during play completes without native or unchecked failures
+            val concurrent = PageImage.decode(gif(listOf(java.awt.Color.RED, java.awt.Color.BLUE), delayCs = 1))
+            val concurrentAnim = concurrent.animation.shouldNotBeNull()
+            runBlocking {
+                val player = launch(Dispatchers.Default) { concurrentAnim.play() }
+                delay(25)
+                concurrent.release()
+                withTimeout(5_000) { player.join() }
+            }
+            concurrent.slices.shouldBeEmpty()
         }
     }
 }

@@ -52,6 +52,10 @@ class PageAnimation private constructor(
     private var loop = 0
 
     private val mutex = Mutex()
+    private val lock = Any()
+
+    @Volatile
+    private var closed = false
 
     var frame: ImageBitmap by mutableStateOf(wrappers[0])
         private set
@@ -68,11 +72,11 @@ class PageAnimation private constructor(
     suspend fun play() {
         mutex.withLock {
             var shownAt = System.nanoTime()
-            while (true) {
+            while (!closed) {
                 val (next, nextLoop) = timeline.next(frameIndex, loop) ?: return
                 // Decoding runs on a worker thread; the shown bitmap changes only on the caller's (UI) thread
                 if (workFrame != next) {
-                    try {
+                    val decoded = try {
                         withContext(Dispatchers.Default) { decode(next) }
                     } catch (e: CancellationException) {
                         throw e
@@ -81,10 +85,11 @@ class PageAnimation private constructor(
                         workFrame = -1
                         return
                     }
+                    if (!decoded) return
                 }
                 val wait = timeline.delayMillis(frameIndex) - (System.nanoTime() - shownAt) / 1_000_000
                 if (wait > 0) delay(wait)
-                publish(next, nextLoop)
+                if (!publish(next, nextLoop)) return
                 shownAt = System.nanoTime()
             }
         }
@@ -95,29 +100,44 @@ class PageAnimation private constructor(
         return Bitmap().also { it.allocPixels(info) }
     }
 
-    /** Moves to the next frame at once; false when the animation is over. For tests. */
+    /** Moves to the next frame at once; false when the animation is over or closed. For tests. */
     internal fun advance(): Boolean {
+        if (closed) return false
         val (next, nextLoop) = timeline.next(frameIndex, loop) ?: return false
-        if (workFrame != next) decode(next)
-        publish(next, nextLoop)
-        return true
+        if (workFrame != next && !decode(next)) return false
+        return publish(next, nextLoop)
     }
 
     /** Composites frame [index] in the work bitmap, from the frame it holds when Skia can build on it. */
-    private fun decode(index: Int) {
+    private fun decode(index: Int): Boolean = synchronized(lock) {
+        if (closed) return false
         val prior = FrameTimeline.priorFrame(index, workFrame, requiredFrames, restoresPrevious)
         if (prior == -1) work.erase(0)
         codec.readPixels(work, index, prior)
         workFrame = index
+        return true
     }
 
-    private fun publish(index: Int, loop: Int) {
+    private fun publish(index: Int, loop: Int): Boolean = synchronized(lock) {
+        if (closed) return false
         work.peekPixels()?.let { from -> shown.peekPixels()?.let { to -> from.readPixels(to) } }
         shown.notifyPixelsChanged()
         frameIndex = index
         this.loop = loop
         wrapper = wrapper xor 1
         frame = wrappers[wrapper]
+        return true
+    }
+
+    /** Frees the Skia codec and bitmaps held by this animation; safe to call multiple times. */
+    fun close() {
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            runCatching { codec.close() }
+            runCatching { work.close() }
+            runCatching { shown.close() }
+        }
     }
 
     companion object {

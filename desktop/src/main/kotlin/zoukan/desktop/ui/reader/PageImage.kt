@@ -43,7 +43,7 @@ class PageImage(
     private val stillSlices = slices
 
     /** The slices to draw: an animated page's current frame (snapshot state, so drawing follows it) */
-    val slices: List<ImageBitmap> get() = animation?.let { listOf(it.frame) } ?: if (closed) emptyList() else stillSlices
+    val slices: List<ImageBitmap> get() = if (closed) emptyList() else animation?.let { listOf(it.frame) } ?: stillSlices
 
     // The model releases the image and the composables that draw it let go of it; the native pixels
     // are freed once both have happened, so a bitmap is never closed while it is drawn
@@ -73,6 +73,7 @@ class PageImage(
         if (!released || users > 0 || closed) return
         closed = true
         owned.forEach { runCatching { it.close() } }
+        animation?.close()
     }
     // ZOUKAN <--
 

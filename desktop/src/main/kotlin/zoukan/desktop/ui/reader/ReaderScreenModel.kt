@@ -590,6 +590,7 @@ class ReaderScreenModel(
             }
         }
         super.onDispose()
+        state.value.pages.forEach { it.release() }
     }
 
     // ZOUKAN -->
