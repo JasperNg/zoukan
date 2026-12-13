@@ -1,5 +1,7 @@
 package zoukan.desktop.ui.manga
 
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -9,10 +11,14 @@ import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import cafe.adriel.voyager.core.model.screenModelScope
+import cafe.adriel.voyager.core.screen.Screen
+import cafe.adriel.voyager.core.screen.ScreenKey
+import cafe.adriel.voyager.navigator.Navigator
 import eu.kanade.domain.track.interactor.RefreshTracks
 import eu.kanade.domain.track.model.AutoTrackState
 import eu.kanade.domain.track.service.TrackPreferences
@@ -78,6 +84,7 @@ import tachiyomi.i18n.action_cancel
 import tachiyomi.i18n.action_display
 import tachiyomi.i18n.action_ok
 import tachiyomi.i18n.action_save
+import tachiyomi.i18n.action_webview_back
 import tachiyomi.i18n.kmk.KMR
 import tachiyomi.i18n.kmk.downloaded_data
 import tachiyomi.i18n.set_chapter_settings_as_default
@@ -107,6 +114,7 @@ import zoukan.desktop.testkit.TestPreferenceStore
 import zoukan.desktop.track.TrackChapters
 import zoukan.desktop.ui.common.LibraryAddController
 import zoukan.desktop.ui.e2eEffectContext
+import zoukan.desktop.ui.reader.ReaderScreen
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.also_apply_them_to_every_entry
 import zoukan.i18n.desktop.clear_local_files
@@ -283,6 +291,70 @@ class MangaScreenModelAndActionsTest {
                 model.state.value.sortedChapters.size == 6
             }
             (model.state.value.sortedChapters === initial) shouldBe false
+        }
+
+        @Test
+        fun `chapter list update prunes removed chapters from selection while keeping remaining and filtered ones`() {
+            val store = TestPreferenceStore()
+            val excludedFlow = MutableStateFlow(emptySet<String>())
+            val entryFlow = MutableStateFlow(manga to chapters)
+            Injekt.addSingleton(mockk<GetMergedMangaById>(relaxed = true))
+            val model = MangaScreenModel(
+                mangaId = manga.id,
+                getMangaWithChapters = mockk {
+                    coEvery { awaitManga(manga.id) } returns manga
+                    coEvery { subscribe(manga.id) } returns entryFlow
+                },
+                sourceManager = mockk<SourceManager>(relaxed = true),
+                updateChapter = mockk(relaxed = true),
+                refreshManga = mockk(relaxed = true),
+                downloadManager = mockk(relaxed = true) {
+                    every { changes } returns MutableStateFlow(0)
+                    every { queue } returns MutableStateFlow(emptyList())
+                },
+                getTracks = mockk { every { subscribe(any<Long>()) } returns flowOf(emptyList()) },
+                trackPreferences = mockk(relaxed = true),
+                trackerManager = mockk(relaxed = true),
+                trackChapters = mockk(relaxed = true),
+                getMergedChaptersByMangaId = mockk(relaxed = true),
+                getFlatMetadataById = mockk { every { subscribe(any<Long>()) } returns flowOf() },
+                addToLibraryFlow = mockk(relaxed = true),
+                getCategories = mockk(relaxed = true),
+                setMangaCategories = mockk(relaxed = true),
+                chapterSettings = mockk(relaxed = true) {
+                    every { excludedScanlators(any()) } returns excludedFlow
+                },
+                filterChaptersForDownload = mockk(relaxed = true),
+                updateErrors = mockk(relaxed = true),
+                refreshTracks = mockk(relaxed = true),
+                libraryPreferences = LibraryPreferences(store),
+                uiPreferences = UiPreferences(store),
+                chaptersByEntry = mockk(relaxed = true),
+                desktopPreferences = lazyOf(DesktopPreferences(store)),
+                appScope = app,
+            ).also { models += it }
+            Await.until("manga loaded", 5_000) { model.state.value.manga != null }
+
+            model.toggleSelection(chapters[0]) // id = 1L (Alpha Scans)
+            model.toggleSelection(chapters[6]) // id = 7L (Beta Scans)
+            model.state.value.selected shouldBe setOf(1L, 7L)
+
+            // Filtering out Alpha Scans keeps 1L in selected because it still exists in chapters
+            excludedFlow.value = setOf("Alpha Scans")
+            Await.until("scanlator filtered", 5_000) { model.state.value.sortedChapters.size == 6 }
+            model.state.value.selected shouldBe setOf(1L, 7L)
+
+            // Removing chapter 7 from chapters prunes 7L while retaining 1L
+            entryFlow.value = manga to chapters.filterNot { it.id == 7L }
+            Await.until("chapter 7 pruned from selection", 5_000) {
+                model.state.value.chapters.none { it.id == 7L }
+            }
+            model.state.value.selected shouldBe setOf(1L)
+
+            // Clearing all chapters clears selection completely
+            entryFlow.value = manga to emptyList()
+            Await.until("all chapters removed", 5_000) { model.state.value.chapters.isEmpty() }
+            model.state.value.selected shouldBe emptySet()
         }
 
         @Test
@@ -1319,5 +1391,62 @@ class MangaScreenModelAndActionsTest {
             model.state.value.error shouldBe localized(DMR.strings.the_source_lists_no_chapters)
             uncaught.shouldBeEmpty()
         }
+
+        private fun stubScreen(key: ScreenKey, body: @Composable () -> Unit): Screen = object : Screen {
+            override val key: ScreenKey = key
+
+            @Composable
+            override fun Content() = body()
+        }
+
+        @Test
+        fun `error screen renders a back button in ScreenHeader that pops to the previous screen`() =
+            runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+                val message = localized(DMR.strings.this_entry_no_longer_exists)
+                val previous = stubScreen("prev") { Text("Previous") }
+                val errorScreen = stubScreen("err") { MangaErrorScreen(message) }
+                var navigator: Navigator? = null
+                setContent {
+                    Navigator(listOf(previous, errorScreen)) { nav ->
+                        navigator = nav
+                        nav.lastItem.Content()
+                    }
+                }
+                waitForIdle()
+
+                onNodeWithText(message).assertExists()
+                onNodeWithContentDescription(localized(MR.strings.action_webview_back)).performClick()
+                waitForIdle()
+
+                navigator!!.size shouldBe 1
+                navigator!!.lastItem.key shouldBe "prev"
+            }
+
+        @Test
+        fun `pushIfDistinct skips duplicate screen key at the top of the stack`() =
+            runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+                var navigator: Navigator? = null
+                setContent {
+                    Navigator(stubScreen("manga-1/") { Text("Root") }) { nav ->
+                        navigator = nav
+                    }
+                }
+                waitForIdle()
+
+                val nav = checkNotNull(navigator)
+                runOnUiThread {
+                    nav.pushIfDistinct(MangaScreen(1L))
+                    nav.size shouldBe 1
+
+                    nav.pushIfDistinct(ReaderScreen(1L, 10L))
+                    nav.size shouldBe 2
+
+                    nav.pushIfDistinct(ReaderScreen(1L, 10L))
+                    nav.size shouldBe 2
+
+                    nav.pushIfDistinct(ReaderScreen(1L, 11L))
+                    nav.size shouldBe 3
+                }
+            }
     }
 }

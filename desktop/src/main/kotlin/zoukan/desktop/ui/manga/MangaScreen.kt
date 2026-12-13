@@ -77,6 +77,7 @@ import cafe.adriel.voyager.core.model.rememberScreenModel
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.core.screen.ScreenKey
 import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.util.formatChapterNumber
@@ -193,7 +194,7 @@ data class MangaScreen(val mangaId: Long) : Screen {
             if (error == null) {
                 LoadingScreen()
             } else {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text(error) }
+                MangaErrorScreen(error)
             }
             return
         }
@@ -212,7 +213,7 @@ data class MangaScreen(val mangaId: Long) : Screen {
         }
         val chapterCallbacks = remember(model, navigator) {
             ChapterListCallbacks(
-                onOpen = { navigator.push(ReaderScreen(mangaId, it.id)) },
+                onOpen = { navigator.pushIfDistinct(ReaderScreen(mangaId, it.id)) },
                 onToggleSelect = model::toggleSelection,
                 onSelectRange = model::selectRange,
                 onMarkRead = model::markRead,
@@ -269,7 +270,7 @@ data class MangaScreen(val mangaId: Long) : Screen {
                                 model = model,
                                 onWebView = model::openInWebView.takeIf { state.source is eu.kanade.tachiyomi.source.online.HttpSource },
                                 onSearch = { query -> EntrySearch.search(navigator, query, global = false, home = home) },
-                                onOpenMetadata = { navigator.push(MetadataViewScreen(manga.id, manga.source)) },
+                                onOpenMetadata = { navigator.pushIfDistinct(MetadataViewScreen(manga.id, manga.source)) },
                                 modifier = Modifier.width(infoWidth).fillMaxHeight(),
                                 onCoverClick = { dialog = MangaDialog.Cover },
                                 search = search,
@@ -335,7 +336,7 @@ data class MangaScreen(val mangaId: Long) : Screen {
                                     atStart = state.readButtonAtStart,
                                     started = state.hasStarted,
                                     onMove = model::moveReadButton,
-                                    onOpen = { next?.let { navigator.push(ReaderScreen(manga.id, it.id)) } },
+                                    onOpen = { next?.let { navigator.pushIfDistinct(ReaderScreen(manga.id, it.id)) } },
                                 )
                                 // ZOUKAN <--
                             }
@@ -370,7 +371,7 @@ data class MangaScreen(val mangaId: Long) : Screen {
                 onAddAnyway = model::addAnyway,
                 onOpen = {
                     model.dismissDuplicates()
-                    navigator.push(MangaScreen(it.id))
+                    navigator.pushIfDistinct(MangaScreen(it.id))
                 },
                 onMigrate = {
                     model.dismissDuplicates()
@@ -442,11 +443,11 @@ private fun MoreMenu(
             }
             DropdownMenuItem(text = { Text(localized(DMR.strings.similar_titles_and_recommendations)) }, onClick = {
                 open = false
-                navigator.push(zoukan.desktop.ui.recs.RecommendsScreen(manga.id))
+                navigator.pushIfDistinct(zoukan.desktop.ui.recs.RecommendsScreen(manga.id))
             })
             DropdownMenuItem(text = { Text(if (merged) localized(DMR.strings.merge_another_entry) else localized(DMR.strings.merge_with_another_entry)) }, onClick = {
                 open = false
-                navigator.push(pickScreen(manga, merge = true))
+                navigator.pushIfDistinct(pickScreen(manga, merge = true))
             })
             if (merged) {
                 DropdownMenuItem(text = { Text(localized(DMR.strings.edit_merged_entries)) }, onClick = {
@@ -456,7 +457,7 @@ private fun MoreMenu(
             } else if (manga.source != zoukan.desktop.local.LocalSource.ID) {
                 DropdownMenuItem(text = { Text(localized(DMR.strings.migrate_to_another_source)) }, onClick = {
                     open = false
-                    navigator.push(pickScreen(manga, merge = false))
+                    navigator.pushIfDistinct(pickScreen(manga, merge = false))
                 })
             }
             // KMK: Open folder (the entry's download folder) and Clear manga
@@ -656,4 +657,16 @@ fun statusLabel(status: Long): String? = when (status.toInt()) {
     SManga.CANCELLED -> localized(MR.strings.cancelled)
     SManga.ON_HIATUS -> localized(MR.strings.on_hiatus)
     else -> null
+}
+
+@Composable
+internal fun MangaErrorScreen(error: String) {
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(title = "")
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text(error) }
+    }
+}
+
+internal fun Navigator.pushIfDistinct(screen: Screen) {
+    if (size == 0 || lastItem.key != screen.key) push(screen)
 }

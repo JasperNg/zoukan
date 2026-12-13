@@ -301,6 +301,11 @@ class MangaScreenModel(
                     )
                 } ?: input.chapters
                 mutableState.update { current ->
+                    val nextSelected = if (current.selected.isEmpty() || input.chapters === current.chapters) {
+                        current.selected
+                    } else {
+                        ListSelection(current.selected).retain(input.chapters.mapTo(HashSet()) { it.id }).ids
+                    }
                     current.copy(
                         manga = input.manga,
                         chapters = input.chapters,
@@ -308,6 +313,7 @@ class MangaScreenModel(
                         excludedScanlators = input.excludedScanlators,
                         downloaded = input.downloaded,
                         downloadedOnly = input.downloadedOnly,
+                        selected = nextSelected,
                         sortedChapters = sorted,
                     )
                 }
