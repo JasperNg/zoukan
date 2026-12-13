@@ -12,9 +12,12 @@ import eu.kanade.tachiyomi.source.online.MetadataSource
 import eu.kanade.tachiyomi.source.online.all.MangaDex
 import exh.metadata.metadata.RaisedSearchMetadata
 import exh.source.getMainSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -32,16 +35,21 @@ import tachiyomi.domain.source.model.SavedSearch
 import tachiyomi.domain.source.service.SourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import xyz.nulldev.androidcompat.util.rethrowIfFatal
 import xyz.nulldev.androidcompat.util.rethrowIfVmFailure
 import xyz.nulldev.ts.api.http.serializer.FilterSerializer
+import zoukan.desktop.app.AppScope
 import zoukan.desktop.app.DesktopPreferences
 import zoukan.desktop.app.Toasts
 import zoukan.desktop.browser.BrowserWindow
+import zoukan.desktop.browser.JcefRuntime
 import zoukan.desktop.compat.localized
 import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.opening
 import zoukan.i18n.desktop.sign_in_or_pass_the_sites
 import zoukan.i18n.desktop.the_built_in_browser_could_not
 import zoukan.i18n.desktop.this_source_has_no_website
+import java.util.concurrent.atomic.AtomicBoolean
 
 class SourceScreenModel(
     sourceId: Long,
@@ -62,6 +70,19 @@ class SourceScreenModel(
     private val networkToLocalManga: NetworkToLocalManga = Injekt.get(),
     getFavorites: GetFavorites = Injekt.get(),
     preferences: DesktopPreferences = Injekt.get(),
+    // ZOUKAN -->
+    private val appScope: CoroutineScope = AppScope,
+    private val isBrowserStarted: () -> Boolean = { JcefRuntime.startedInThisProcess },
+    private val openSiteWindow: (url: String, message: String) -> Boolean = { url, message ->
+        val window = BrowserWindow(url, message = message)
+        if (!window.open()) {
+            false
+        } else {
+            window.await(Long.MAX_VALUE)
+            true
+        }
+    },
+    // ZOUKAN <--
 ) : StateScreenModel<SourceScreenModel.State>(State()) {
 
     val source: CatalogueSource? = sourceManager.get(sourceId) as? CatalogueSource
@@ -119,6 +140,15 @@ class SourceScreenModel(
     val hasFilters: Boolean = filters.isNotEmpty()
 
     private var job: Job? = null
+    private val openingWebsite = AtomicBoolean(false)
+
+    @Volatile
+    private var disposed = false
+
+    override fun onDispose() {
+        disposed = true
+        super.onDispose()
+    }
 
     init {
         if (source != null) preferences.lastUsedSource().set(source.id)
@@ -267,12 +297,33 @@ class SourceScreenModel(
     fun openWebsite() {
         val url = (source as? HttpSource)?.baseUrl?.takeIf { it.isNotBlank() }
             ?: return Toasts.show(localized(DMR.strings.this_source_has_no_website))
-        screenModelScope.launch(Dispatchers.IO) {
-            val window = BrowserWindow(url, message = localized(DMR.strings.sign_in_or_pass_the_sites))
-            if (!window.open()) return@launch Toasts.show(localized(DMR.strings.the_built_in_browser_could_not))
-            window.await(Long.MAX_VALUE)
-            withContext(Dispatchers.Main) { state.value.let { setListing(it.listing, it.savedSearch) } }
+        if (!openingWebsite.compareAndSet(false, true)) return
+        if (!isBrowserStarted()) Toasts.show(localized(DMR.strings.opening))
+        val browserJob = appScope.launch(Dispatchers.IO) {
+            try {
+                val opened = try {
+                    openSiteWindow(url, localized(DMR.strings.sign_in_or_pass_the_sites))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    e.rethrowIfFatal()
+                    logcat(LogPriority.ERROR, e) { "Could not open the built-in browser" }
+                    false
+                }
+                if (!opened) {
+                    Toasts.show(localized(DMR.strings.the_built_in_browser_could_not))
+                    return@launch
+                }
+            } finally {
+                openingWebsite.set(false)
+            }
+            if (!disposed && screenModelScope.isActive) {
+                withContext(Dispatchers.Main) {
+                    if (!disposed && screenModelScope.isActive) state.value.let { setListing(it.listing, it.savedSearch) }
+                }
+            }
         }
+        browserJob.invokeOnCompletion { openingWebsite.set(false) }
     }
 
     // ZOUKAN -->

@@ -23,9 +23,12 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
@@ -44,6 +47,7 @@ import tachiyomi.domain.manga.repository.MangaRepository
 import tachiyomi.domain.source.service.SourceManager
 import xyz.nulldev.ts.api.http.serializer.FilterSerializer
 import zoukan.desktop.app.DesktopPreferences
+import zoukan.desktop.app.Toasts
 import zoukan.desktop.compat.localized
 import zoukan.desktop.testing.Await
 import zoukan.desktop.testing.UncaughtCoroutineErrors
@@ -54,9 +58,12 @@ import zoukan.desktop.ui.e2eEffectContext
 import zoukan.desktop.ui.manga.EntrySearch
 import zoukan.desktop.ui.manga.MangaScreen
 import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.opening
 import zoukan.i18n.desktop.source_blocked_open_the_site
 import zoukan.i18n.desktop.source_no_connection
 import zoukan.i18n.desktop.source_timed_out
+import zoukan.i18n.desktop.the_built_in_browser_could_not
+import zoukan.i18n.desktop.this_source_has_no_website
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -66,8 +73,11 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalTestApi::class)
 class SourceScreenInitialSearchTest {
@@ -496,5 +506,175 @@ class SourceTimeoutTest {
         sourceErrorMessage(UnknownHostException("example.org")) shouldBe localized(DMR.strings.source_no_connection)
         sourceErrorMessage(ConnectException()) shouldBe localized(DMR.strings.source_no_connection)
         sourceErrorMessage(SocketTimeoutException()) shouldBe localized(DMR.strings.source_timed_out)
+    }
+}
+
+class SourceOpenWebsiteTest {
+
+    private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val models = mutableListOf<SourceScreenModel>()
+    private val appScopes = mutableListOf<CoroutineScope>()
+
+    init {
+        Dispatchers.setMain(main)
+    }
+
+    @AfterEach
+    fun tearDown() {
+        models.forEach { model ->
+            model.onDispose()
+            runBlocking {
+                withTimeout(5_000) {
+                    val job = model.screenModelScope.coroutineContext[Job]!!
+                    job.children.forEach { it.cancel() }
+                    job.children.toList().forEach { it.join() }
+                }
+            }
+        }
+        models.clear()
+        appScopes.forEach { it.cancel() }
+        appScopes.clear()
+        Dispatchers.resetMain()
+        main.close()
+    }
+
+    private fun httpSource(id: Long = 77L, url: String = "https://example.invalid", onPopular: () -> Unit = {}): HttpSource =
+        mockk(relaxed = true) {
+            every { this@mockk.id } returns id
+            every { baseUrl } returns url
+            every { getFilterList() } returns FilterList()
+            coEvery { getPopularManga(any()) } coAnswers {
+                onPopular()
+                MangasPage(emptyList(), false)
+            }
+        }
+
+    private fun createModel(
+        source: CatalogueSource,
+        appScope: CoroutineScope,
+        isBrowserStarted: () -> Boolean = { true },
+        openSiteWindow: (String, String) -> Boolean,
+    ): SourceScreenModel {
+        val id = source.id
+        val mangaRepository: MangaRepository = mockk(relaxed = true) {
+            coEvery { insertNetworkManga(any(), any()) } returns emptyList()
+        }
+        val model = SourceScreenModel(
+            sourceId = id,
+            latest = false,
+            initialQuery = null,
+            sourceManager = mockk { every { get(id) } returns source },
+            getFavorites = mockk { every { subscribe(id) } returns flowOf(emptyList()) },
+            getExhSavedSearch = mockk { every { subscribe(id, any()) } returns flowOf(emptyList()) },
+            filterSerializer = FilterSerializer(),
+            preferences = DesktopPreferences(TestPreferenceStore()),
+            networkToLocalManga = NetworkToLocalManga(mangaRepository),
+            insertSavedSearch = mockk(relaxed = true),
+            deleteSavedSearchById = mockk(relaxed = true),
+            getFlatMetadataById = GetFlatMetadataById(mockk(relaxed = true)),
+            appScope = appScope,
+            isBrowserStarted = isBrowserStarted,
+            openSiteWindow = openSiteWindow,
+        )
+        models += model
+        appScopes += appScope
+        return model
+    }
+
+    @Test
+    fun `concurrent openWebsite calls launch only one browser window until it closes`() {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val popularCalls = AtomicInteger(0)
+        val openCount = AtomicInteger(0)
+        val openedFirst = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val source = httpSource(onPopular = { popularCalls.incrementAndGet() })
+        val model = createModel(source, appScope, isBrowserStarted = { true }) { _, _ ->
+            if (openCount.incrementAndGet() == 1) {
+                openedFirst.countDown()
+                releaseFirst.await(5, TimeUnit.SECONDS)
+            }
+            true
+        }
+        Await.until("initial listing loaded") { popularCalls.get() == 1 }
+
+        model.openWebsite()
+        model.openWebsite()
+        model.openWebsite()
+        openedFirst.await(5, TimeUnit.SECONDS) shouldBe true
+        openCount.get() shouldBe 1
+
+        releaseFirst.countDown()
+        Await.until("listing reloaded after browser closed") { popularCalls.get() == 2 }
+
+        model.openWebsite()
+        Await.until("second browser window ran and reloaded") { openCount.get() == 2 && popularCalls.get() == 3 }
+    }
+
+    @Test
+    fun `openWebsite shows opening toast only when Chromium has not started yet`() {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var started = false
+        val model = createModel(httpSource(), appScope, isBrowserStarted = { started }) { _, _ -> true }
+        val toasts = CopyOnWriteArrayList<String>()
+        val collectorScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        collectorScope.launch { Toasts.flow.collect { toasts += it } }
+        try {
+            model.openWebsite()
+            Await.until("opening toast shown on cold start") { localized(DMR.strings.opening) in toasts }
+            toasts.count { it == localized(DMR.strings.opening) } shouldBe 1
+
+            started = true
+            toasts.clear()
+            val popularAfter = AtomicInteger(0)
+            val warmModel = createModel(httpSource(id = 78L, onPopular = { popularAfter.incrementAndGet() }), appScope, isBrowserStarted = { true }) { _, _ -> true }
+            Await.until("warm model loaded") { popularAfter.get() == 1 }
+            warmModel.openWebsite()
+            Await.until("warm model reloaded after browser close") { popularAfter.get() == 2 }
+            toasts.none { it == localized(DMR.strings.opening) } shouldBe true
+        } finally {
+            collectorScope.cancel()
+        }
+    }
+
+    @Test
+    fun `openWebsite shows error toast without reloading when browser fails to open, and skips reload after dispose`() {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val toasts = CopyOnWriteArrayList<String>()
+        val collectorScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        collectorScope.launch { Toasts.flow.collect { toasts += it } }
+        try {
+            val failedPopular = AtomicInteger(0)
+            val failedModel = createModel(httpSource(id = 79L, onPopular = { failedPopular.incrementAndGet() }), appScope) { _, _ -> false }
+            Await.until("initial load") { failedPopular.get() == 1 }
+            failedModel.openWebsite()
+            Await.until("failure toast shown") { localized(DMR.strings.the_built_in_browser_could_not) in toasts }
+            failedPopular.get() shouldBe 1
+
+            val closedAfterDispose = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val entered = CountDownLatch(1)
+            val disposedPopular = AtomicInteger(0)
+            val disposedModel = createModel(httpSource(id = 80L, onPopular = { disposedPopular.incrementAndGet() }), appScope) { _, _ ->
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                closedAfterDispose.countDown()
+                true
+            }
+            Await.until("disposed model initial load") { disposedPopular.get() == 1 }
+            disposedModel.openWebsite()
+            entered.await(5, TimeUnit.SECONDS) shouldBe true
+            disposedModel.onDispose()
+            release.countDown()
+            closedAfterDispose.await(5, TimeUnit.SECONDS) shouldBe true
+            runBlocking { delay(50) }
+            disposedPopular.get() shouldBe 1
+
+            val blankModel = createModel(httpSource(id = 81L, url = " "), appScope) { _, _ -> true }
+            blankModel.openWebsite()
+            Await.until("no website toast shown") { localized(DMR.strings.this_source_has_no_website) in toasts }
+        } finally {
+            collectorScope.cancel()
+        }
     }
 }
