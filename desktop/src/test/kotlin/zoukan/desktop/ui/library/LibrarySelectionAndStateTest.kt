@@ -1,5 +1,23 @@
 package zoukan.desktop.ui.library
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.rightClick
+import androidx.compose.ui.test.runDesktopComposeUiTest
+import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.core.model.screenModelScope
 import eu.kanade.tachiyomi.data.track.BaseTracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
@@ -41,7 +59,7 @@ import java.util.concurrent.Executors
  * Tests for library selection mechanics, selection download capabilities, and [LibraryScreenModel]
  * state/preference reactivity.
  */
-@OptIn(ForTestsOnly::class, ExperimentalCoroutinesApi::class)
+@OptIn(ForTestsOnly::class, ExperimentalCoroutinesApi::class, ExperimentalTestApi::class)
 class LibrarySelectionAndStateTest {
 
     /** Selecting in the library as in a file manager: Ctrl/Cmd + click toggles, Shift + click selects a range. */
@@ -66,6 +84,72 @@ class LibrarySelectionAndStateTest {
             rangeSelection(shown, anchor = 7L, id = 2L) shouldBe listOf(2L, 3L, 4L, 5L, 6L, 7L)
             rangeSelection(shown, anchor = 42L, id = 4L) shouldBe listOf(4L)
             rangeSelection(shown, anchor = 3L, id = 42L) shouldBe null
+        }
+
+        @Test
+        fun `selectableClick keeps keyboard modifiers across recomposition between press and release`() = runDesktopComposeUiTest {
+            var tick by mutableIntStateOf(0)
+            val clicks = mutableListOf<ClickKind>()
+            val contextClicks = mutableListOf<Int>()
+            setContent {
+                Box(
+                    Modifier
+                        .size(100.dp)
+                        .testTag("target")
+                        .selectableClick(
+                            onContextMenu = { contextClicks += 1 },
+                            onClick = { clicks += it },
+                        ),
+                ) {
+                    Text("Tick $tick")
+                }
+            }
+            waitForIdle()
+
+            // Shift + press, recompose while pressed, then release -> still ClickKind.Range
+            onRoot().performKeyInput { keyDown(Key.ShiftLeft) }
+            onNodeWithTag("target").performMouseInput {
+                moveTo(center)
+                press()
+            }
+            waitForIdle()
+            runOnUiThread { tick++ }
+            waitForIdle()
+            onNodeWithTag("target").performMouseInput { release() }
+            onRoot().performKeyInput { keyUp(Key.ShiftLeft) }
+            waitForIdle()
+
+            // Ctrl + press, recompose while pressed, then release -> still ClickKind.Toggle
+            onRoot().performKeyInput { keyDown(Key.CtrlLeft) }
+            onNodeWithTag("target").performMouseInput {
+                moveTo(center)
+                press()
+            }
+            waitForIdle()
+            runOnUiThread { tick++ }
+            waitForIdle()
+            onNodeWithTag("target").performMouseInput { release() }
+            onRoot().performKeyInput { keyUp(Key.CtrlLeft) }
+            waitForIdle()
+
+            // Plain click afterwards does not reuse stale modifiers; right click opens context menu
+            onNodeWithTag("target").performMouseInput {
+                moveTo(center)
+                press()
+                release()
+            }
+            onNodeWithTag("target").performMouseInput { rightClick() }
+            waitForIdle()
+
+            // Shift + right click does not leak Shift modifier into a subsequent non-pointer click
+            onRoot().performKeyInput { keyDown(Key.ShiftLeft) }
+            onNodeWithTag("target").performMouseInput { rightClick() }
+            onRoot().performKeyInput { keyUp(Key.ShiftLeft) }
+            onNodeWithTag("target").performClick()
+            waitForIdle()
+
+            clicks shouldBe listOf(ClickKind.Range, ClickKind.Toggle, ClickKind.Plain, ClickKind.Plain)
+            contextClicks shouldBe listOf(1, 1)
         }
     }
 

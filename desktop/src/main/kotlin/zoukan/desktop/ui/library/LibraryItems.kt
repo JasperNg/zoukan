@@ -44,16 +44,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.input.pointer.PointerButton
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerKeyboardModifiers
 import androidx.compose.ui.input.pointer.isCtrlPressed
@@ -95,16 +98,19 @@ enum class ClickKind { Plain, Toggle, Range }
  * [onContextMenu] at the pointer; without one, it toggles the selection as Ctrl/Cmd + click does.
  */
 @OptIn(ExperimentalComposeUiApi::class)
-fun Modifier.selectableClick(onContextMenu: ((Offset) -> Unit)? = null, onClick: (ClickKind) -> Unit): Modifier {
-    var mods: PointerKeyboardModifiers? = null
-    return this
-        .onPointerEvent(PointerEventType.Press) { event -> mods = event.keyboardModifiers }
+fun Modifier.selectableClick(onContextMenu: ((Offset) -> Unit)? = null, onClick: (ClickKind) -> Unit): Modifier = composed {
+    val mods = remember { mutableStateOf<PointerKeyboardModifiers?>(null) }
+    this
+        .onPointerEvent(PointerEventType.Press) { event ->
+            mods.value = if (event.button == PointerButton.Primary) event.keyboardModifiers else null
+        }
         // Also a custom action, so keyboard and screen-reader users reach the menu (or the toggle)
         .onRightClickAt(if (onContextMenu != null) null else localized(DMR.strings.select)) { at ->
             if (onContextMenu != null) onContextMenu(at) else onClick(ClickKind.Toggle)
         }
         .clickable {
-            val m = mods
+            val m = mods.value
+            mods.value = null
             onClick(clickKind(shift = m?.isShiftPressed == true, ctrl = m?.isCtrlPressed == true, meta = m?.isMetaPressed == true))
         }
 }
