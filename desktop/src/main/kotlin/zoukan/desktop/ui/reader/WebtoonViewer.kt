@@ -2,6 +2,7 @@ package zoukan.desktop.ui.reader
 
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
@@ -31,6 +32,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,6 +47,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import zoukan.desktop.app.ReadingModes
 import zoukan.desktop.app.WebtoonScaleTypes
@@ -52,6 +55,8 @@ import zoukan.desktop.compat.localized
 import zoukan.desktop.ui.common.moreActions
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.next_chapter_button
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * A strip page that is queued or loading. It keeps the shape the page decoded to before (also after
@@ -111,8 +116,44 @@ fun WebtoonViewer(
         SideEffect { model.onViewport(constraints.maxWidth) }
         // ZOUKAN <--
         // ZOUKAN -->
+        val density = LocalDensity.current
+        val viewportWidthPx = constraints.maxWidth
         val smartScale = if (smartScaleOn) WebtoonScaleTypes.scale(cfg.scaleType, constraints.maxWidth.toFloat(), viewportHeight) else 1f
         val stripWidth = zoomController.stripWidth(viewportWidth, sidePadding, smartScale)
+        val width = maxOf(stripWidth, viewportWidth)
+        val expectedMaxHScroll = (with(density) { width.roundToPx() } - viewportWidthPx).coerceAtLeast(0)
+        val horizontalZoom = remember {
+            object {
+                var zoom = zoomController.zoom
+                var pendingRatio: Float? = null
+                var maxBeforeZoom = 0
+            }
+        }
+        SideEffect {
+            if (zoomController.zoom != horizontalZoom.zoom) {
+                if (horizontalZoom.pendingRatio == null) {
+                    horizontalZoom.pendingRatio = WebtoonHorizontalScroll.centerRatio(
+                        hScroll.value,
+                        hScroll.maxValue,
+                        viewportWidthPx,
+                    )
+                }
+                horizontalZoom.maxBeforeZoom = hScroll.maxValue
+                horizontalZoom.zoom = zoomController.zoom
+            }
+        }
+        LaunchedEffect(zoomController.zoom) {
+            val ratio = horizontalZoom.pendingRatio ?: return@LaunchedEffect
+            val oldMax = horizontalZoom.maxBeforeZoom
+            if (hScroll.maxValue == oldMax && expectedMaxHScroll != oldMax) {
+                withFrameNanos { }
+                if (hScroll.maxValue == oldMax && abs(expectedMaxHScroll - oldMax) > 1) {
+                    snapshotFlow { hScroll.maxValue }.first { it != oldMax }
+                }
+            }
+            horizontalZoom.pendingRatio = null
+            hScroll.scrollTo(WebtoonHorizontalScroll.targetScroll(ratio, hScroll.maxValue, viewportWidthPx))
+        }
         // ZOUKAN <--
 
         // ZOUKAN -->
@@ -235,11 +276,17 @@ fun WebtoonViewer(
                         onLongPress = { position -> if (latestLongTap) pageAt(position.y)?.let { model.openPageActions(it) } },
                     )
                 }
+                .pointerInput(stripWidth > viewportWidth) {
+                    if (stripWidth > viewportWidth) {
+                        detectHorizontalDragGestures { change, dragAmount ->
+                            change.consume()
+                            hScroll.dispatchRawDelta(-dragAmount)
+                        }
+                    }
+                }
                 // ZOUKAN <--
                 .horizontalScroll(hScroll),
         ) {
-            val density = LocalDensity.current
-            val width = maxOf(stripWidth, viewportWidth)
             Box(Modifier.width(width).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
                 LazyColumn(
                     state = listState,
@@ -331,3 +378,22 @@ fun WebtoonViewer(
         // ZOUKAN <--
     }
 }
+
+// ZOUKAN -->
+/** Preserves the viewport's horizontal center across strip zoom changes. */
+internal object WebtoonHorizontalScroll {
+    fun centerRatio(scrollValue: Int, maxScroll: Int, viewportWidth: Int): Float {
+        if (viewportWidth <= 0) return 0.5f
+        val contentWidth = (maxScroll + viewportWidth).toFloat()
+        return ((scrollValue + viewportWidth / 2f) / contentWidth).coerceIn(0f, 1f)
+    }
+
+    fun targetScroll(centerRatio: Float, newMaxScroll: Int, viewportWidth: Int): Int {
+        if (newMaxScroll <= 0 || viewportWidth <= 0) return 0
+        val newContentWidth = newMaxScroll + viewportWidth
+        return (centerRatio.coerceIn(0f, 1f) * newContentWidth - viewportWidth / 2f)
+            .roundToInt()
+            .coerceIn(0, newMaxScroll)
+    }
+}
+// ZOUKAN <--
