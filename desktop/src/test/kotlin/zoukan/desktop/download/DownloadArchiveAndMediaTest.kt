@@ -15,6 +15,7 @@ import org.junit.jupiter.api.io.TempDir
 import org.w3c.dom.Element
 import zoukan.desktop.compat.localized
 import zoukan.desktop.local.LocalFormat
+import zoukan.desktop.testing.Await
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.the_page_is_too_large_to_show
 import java.awt.image.BufferedImage
@@ -25,7 +26,10 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.util.Arrays
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
 import java.util.zip.DeflaterOutputStream
 import javax.imageio.ImageIO
@@ -295,5 +299,64 @@ class TallImageSplitterTest {
         File(temp, "002__001.jpg").exists() shouldBe false
         // A page never downloaded
         TallImageSplitter.settle(temp, "003", split = true) shouldContainExactly emptyList()
+    }
+
+    @Test
+    fun `splitIfTall serializes ImageIO work across concurrent threads`() {
+        val image = File(temp, "001.png").apply { writeBytes(png(100, 1000)) }
+        val gif = File(temp, "002.gif").apply { writeBytes("GIF89a".toByteArray()) }
+        val lockHeld = CountDownLatch(1)
+        val releaseLock = CountDownLatch(1)
+        val result = AtomicReference<List<File>>()
+
+        val holder = Thread {
+            TallImageSplitter.withImageIoLock {
+                lockHeld.countDown()
+                releaseLock.await(10, TimeUnit.SECONDS)
+            }
+        }
+        val splitter = Thread {
+            result.set(TallImageSplitter.splitIfTall(image, "001", partHeight = 300))
+        }
+
+        holder.start()
+        try {
+            lockHeld.await(5, TimeUnit.SECONDS) shouldBe true
+            // GIF skips ImageIO and does not contend on the lock
+            TallImageSplitter.splitIfTall(gif, "002", partHeight = 300) shouldContainExactly listOf(gif)
+
+            splitter.start()
+            Await.until("splitter thread to block on the ImageIO lock", timeoutMillis = 5_000) {
+                splitter.state == Thread.State.WAITING || splitter.state == Thread.State.TIMED_WAITING
+            }
+            image.exists() shouldBe true
+            File(temp, "001__001.jpg").exists() shouldBe false
+        } finally {
+            releaseLock.countDown()
+        }
+
+        holder.join(5_000)
+        splitter.join(10_000)
+        holder.isAlive shouldBe false
+        splitter.isAlive shouldBe false
+        result.get().map { it.name } shouldContainExactly listOf("001__001.jpg", "001__002.jpg", "001__003.jpg", "001__004.jpg")
+        image.exists() shouldBe false
+    }
+
+    @Test
+    fun `concurrent parallel page downloads split tall pages cleanly`() = runBlocking<Unit> {
+        val tall = png(10, 20_000)
+        val downloader = ChapterDownloader(
+            pageList = { (0 until 4).map { Page(it, url = "p$it") } },
+            imageUrl = { "https://example.org/${it.url}.png" },
+            image = { tall },
+            parallelPages = 4,
+        )
+        val options = ChapterDownloader.Options(asCbz = false, encryption = null, comicInfo = null, splitTallImages = true)
+        val dir = downloader.download(temp, "Chapter 1", options) { _, _ -> }
+        val files = ChapterDownloader.imageFiles(dir).map { it.name }
+        (files.size > 4) shouldBe true
+        files.all { "__" in it && it.endsWith(".jpg") } shouldBe true
+        LocalFormat.open(dir).use { it.pageCount shouldBe files.size }
     }
 }

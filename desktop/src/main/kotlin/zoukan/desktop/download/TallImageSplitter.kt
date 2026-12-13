@@ -20,6 +20,9 @@ import javax.imageio.ImageWriteParam
  */
 object TallImageSplitter {
 
+    // Serializes ImageIO decode/split work across parallel page downloads alongside reader ImageIO decodes so peak heap stays bounded.
+    internal fun <T> withImageIoLock(block: () -> T): T = PageSizeLimits.withImageIoLock(block)
+
     /** Twice the screen's longer side, as Android uses twice the display height. */
     val optimalHeight: Int by lazy {
         val screen = if (GraphicsEnvironment.isHeadless()) {
@@ -72,50 +75,52 @@ object TallImageSplitter {
         if (image.extension.lowercase() == "gif" || isAnimatedWebp(image)) return listOf(image)
         val dir = image.parentFile
         val written = mutableListOf<File>()
-        try {
-            ImageIO.createImageInputStream(image).use { input ->
-                val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return listOf(image)
-                try {
-                    reader.input = input
-                    val width = reader.getWidth(0)
-                    val height = reader.getHeight(0)
-                    if (width <= 0 || height / width <= 3) return listOf(image)
-                    if (PageSizeLimits.isTooLarge(width, height, maxPixels, maxSide = Int.MAX_VALUE)) {
-                        logcat(LogPriority.WARN) { "Not splitting ${image.name}: it is too large to decode" }
-                        return listOf(image)
-                    }
+        return withImageIoLock {
+            try {
+                ImageIO.createImageInputStream(image).use { input ->
+                    val reader = ImageIO.getImageReaders(input).asSequence().firstOrNull() ?: return@withImageIoLock listOf(image)
+                    try {
+                        reader.input = input
+                        val width = reader.getWidth(0)
+                        val height = reader.getHeight(0)
+                        if (width <= 0 || height / width <= 3) return@withImageIoLock listOf(image)
+                        if (PageSizeLimits.isTooLarge(width, height, maxPixels, maxSide = Int.MAX_VALUE)) {
+                            logcat(LogPriority.WARN) { "Not splitting ${image.name}: it is too large to decode" }
+                            return@withImageIoLock listOf(image)
+                        }
 
-                    // -1 so an image exactly partHeight tall stays whole
-                    val parts = (height - 1) / partHeight + 1
-                    if (parts < 2) return listOf(image)
-                    val step = height / parts
-                    for (index in 0 until parts) {
-                        val top = index * step
-                        val bottom = if (index == parts - 1) height else top + step
-                        val param = reader.defaultReadParam.apply { sourceRegion = Rectangle(0, top, width, bottom - top) }
-                        val part = toRgb(reader.read(0, param))
-                        // Written as .tmp first, so a stop halfway leaves no parts that look finished
-                        val file = File(dir, "${base}__%03d.jpg.tmp".format(index + 1))
-                        writeJpeg(part, file)
-                        written += file
+                        // -1 so an image exactly partHeight tall stays whole
+                        val parts = (height - 1) / partHeight + 1
+                        if (parts < 2) return@withImageIoLock listOf(image)
+                        val step = height / parts
+                        for (index in 0 until parts) {
+                            val top = index * step
+                            val bottom = if (index == parts - 1) height else top + step
+                            val param = reader.defaultReadParam.apply { sourceRegion = Rectangle(0, top, width, bottom - top) }
+                            val part = toRgb(reader.read(0, param))
+                            // Written as .tmp first, so a stop halfway leaves no parts that look finished
+                            val file = File(dir, "${base}__%03d.jpg.tmp".format(index + 1))
+                            writeJpeg(part, file)
+                            written += file
+                        }
+                    } finally {
+                        reader.dispose()
                     }
-                } finally {
-                    reader.dispose()
                 }
+                val parts = written.map { tmp ->
+                    File(dir, tmp.name.removeSuffix(".tmp")).also { Files.move(tmp.toPath(), it.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+                }
+                // Parts next to the original mean a stop before this delete; see [settle]
+                image.delete()
+                logcat { "Split ${image.name} into ${parts.size} parts" }
+                parts
+            } catch (e: Exception) {
+                // Keep the original page when the parts could not all be saved
+                written.forEach { it.delete() }
+                written.forEach { File(dir, it.name.removeSuffix(".tmp")).delete() }
+                logcat(LogPriority.ERROR, e) { "Failed to split ${image.name}" }
+                listOf(image)
             }
-            val parts = written.map { tmp ->
-                File(dir, tmp.name.removeSuffix(".tmp")).also { Files.move(tmp.toPath(), it.toPath(), StandardCopyOption.REPLACE_EXISTING) }
-            }
-            // Parts next to the original mean a stop before this delete; see [settle]
-            image.delete()
-            logcat { "Split ${image.name} into ${parts.size} parts" }
-            return parts
-        } catch (e: Exception) {
-            // Keep the original page when the parts could not all be saved
-            written.forEach { it.delete() }
-            written.forEach { File(dir, it.name.removeSuffix(".tmp")).delete() }
-            logcat(LogPriority.ERROR, e) { "Failed to split ${image.name}" }
-            return listOf(image)
         }
     }
 
