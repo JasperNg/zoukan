@@ -27,6 +27,7 @@ import io.kotest.matchers.longs.shouldBeLessThanOrEqual
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldEndWith
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
@@ -56,6 +57,7 @@ import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.BufferedSource
+import tachiyomi.decoder.Format
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Canvas
 import org.jetbrains.skia.Color
@@ -92,6 +94,7 @@ import zoukan.desktop.app.ReadingModes
 import zoukan.desktop.compat.localized
 import zoukan.desktop.download.CbzPassword
 import zoukan.desktop.download.DownloadManager
+import zoukan.desktop.image.FfmpegImageDecoder
 import zoukan.desktop.image.PageSizeLimits
 import zoukan.desktop.image.PageSizeLimits.readPageBody
 import zoukan.desktop.local.LocalFormat
@@ -937,6 +940,31 @@ class PageLoaderAndDecodingTest {
             val unknown = Buffer().write(ByteArray(4096)).asResponseBody(contentLength = -1)
             shouldThrow<IOException> { readPageBody(unknown, limit = 1024) }
             readPageBody(ByteArray(1024).toResponseBody("image/png".toMediaType()), limit = 1024).size shouldBe 1024
+        }
+
+        @Test
+        fun `decodeOnHeap preserves FFmpeg IOException messages while wrapping unopened containers`() {
+            val avifStub = "\u0000\u0000\u0000\u0018ftypavif\u0000\u0000\u0000\u0000avif".toByteArray(Charsets.ISO_8859_1)
+            val decodeError = shouldThrow<IOException> {
+                PageImage.decodeOnHeap(avifStub, declared = null, format = Format.Avif) {
+                    throw IOException("Could not decode the image (-1)")
+                }
+            }
+            decodeError.message shouldBe "Could not decode the image (-1)"
+
+            val loadError = shouldThrow<IOException> {
+                PageImage.decodeOnHeap(avifStub, declared = null, format = Format.Avif) {
+                    throw IOException("FFmpeg could not load")
+                }
+            }
+            loadError.message shouldBe "FFmpeg could not load"
+
+            val unopened = shouldThrow<zoukan.desktop.image.UnreadableImageException> {
+                PageImage.decodeOnHeap(avifStub, declared = null, format = Format.Avif) {
+                    throw IOException(FfmpegImageDecoder.UNOPENED_CONTAINER_ERROR)
+                }
+            }
+            unopened.message shouldContain "AVIF"
         }
 
         private fun BufferedSource.asResponseBody(contentLength: Long): ResponseBody {

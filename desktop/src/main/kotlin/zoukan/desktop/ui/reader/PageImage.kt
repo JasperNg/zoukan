@@ -21,6 +21,8 @@ import zoukan.i18n.desktop.an_html_page_not_an_image
 import zoukan.i18n.desktop.bytes
 import zoukan.i18n.desktop.the_page_is_too_large_to_show
 import zoukan.i18n.desktop.unsupported_image_format
+import java.awt.image.BufferedImage
+import java.io.IOException
 import javax.imageio.ImageIO
 
 /**
@@ -160,15 +162,25 @@ class PageImage(
             PageSizeLimits.imageIoPixelLimit(maxHeap, heldBytes)
 
         /** Decodes [bytes] on the Java heap (FFmpeg for AVIF/HEIF, ImageIO otherwise) one page at a time. */
-        private fun decodeOnHeap(bytes: ByteArray, declared: Pair<Int, Int>?, format: Format?): Bitmap =
+        internal fun decodeOnHeap(
+            bytes: ByteArray,
+            declared: Pair<Int, Int>? = null,
+            format: Format? = ImageFormats.sniff(bytes),
+            ffmpegDecode: (ByteArray) -> BufferedImage = FfmpegImageDecoder::decode,
+        ): Bitmap =
             oneImageIoDecodeAtATime {
                 if (declared != null && isTooLarge(declared.first, declared.second, imageIoPixelLimit(heldBytes = imageIoHeldBytes(bytes)))) {
                     throw UnreadableImageException(localized(DMR.strings.the_page_is_too_large_to_show))
                 }
                 val buffered = if (format == Format.Avif || format == Format.Heif) {
                     try {
-                        FfmpegImageDecoder.decode(bytes)
+                        ffmpegDecode(bytes)
                     } catch (e: UnreadableImageException) {
+                        throw e
+                    } catch (e: IOException) {
+                        if (e.message == FfmpegImageDecoder.UNOPENED_CONTAINER_ERROR) {
+                            throw UnreadableImageException(localized(DMR.strings.unsupported_image_format, sniff(bytes)), e)
+                        }
                         throw e
                     } catch (e: Exception) {
                         throw UnreadableImageException(localized(DMR.strings.unsupported_image_format, sniff(bytes)), e)

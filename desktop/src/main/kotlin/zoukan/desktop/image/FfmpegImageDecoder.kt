@@ -95,31 +95,35 @@ object FfmpegImageDecoder {
      * Probes container/stream dimensions from [bytes] without decoding pixels; returns null if
      * the input cannot be opened or has no positive dimensions.
      */
-    fun probeSize(bytes: ByteArray): Pair<Int, Int>? {
-        return try {
-            loadNatives()
-            val io = MemoryInput.open(bytes)
-            try {
-                val format = avformat_alloc_context() ?: return null
-                format.pb(io.context)
-                if (avformat_open_input(format, null as BytePointer?, null as AVInputFormat?, null as AVDictionary?) < 0) {
-                    return null
-                }
-                try {
-                    streamSize(format)?.let { return it }
-                    if (avformat_find_stream_info(format, null as PointerPointer<*>?) < 0) return null
-                    streamSize(format)
-                } finally {
-                    avformat_close_input(format)
-                }
-            } finally {
-                io.close()
+    fun probeSize(bytes: ByteArray): Pair<Int, Int>? = probeSize(bytes) { input ->
+        loadNatives()
+        val io = MemoryInput.open(input)
+        try {
+            val format = avformat_alloc_context() ?: return@probeSize null
+            format.pb(io.context)
+            if (avformat_open_input(format, null as BytePointer?, null as AVInputFormat?, null as AVDictionary?) < 0) {
+                return@probeSize null
             }
-        } catch (_: IOException) {
-            null
-        } catch (_: RuntimeException) {
-            null
+            try {
+                streamSize(format)?.let { return@probeSize it }
+                if (avformat_find_stream_info(format, null as PointerPointer<*>?) < 0) return@probeSize null
+                streamSize(format)
+            } finally {
+                avformat_close_input(format)
+            }
+        } finally {
+            io.close()
         }
+    }
+
+    internal fun probeSize(bytes: ByteArray, open: (ByteArray) -> Pair<Int, Int>?): Pair<Int, Int>? = try {
+        open(bytes)
+    } catch (_: IOException) {
+        null
+    } catch (_: RuntimeException) {
+        null
+    } catch (_: LinkageError) {
+        null
     }
 
     private fun streamSize(format: AVFormatContext): Pair<Int, Int>? {
@@ -155,7 +159,7 @@ object FfmpegImageDecoder {
             format.pb(io.context)
             // On failure FFmpeg frees the context itself (but not the reader, which is ours)
             if (avformat_open_input(format, null as BytePointer?, null as AVInputFormat?, null as AVDictionary?) < 0) {
-                throw IOException("Not an image FFmpeg can open")
+                throw IOException(UNOPENED_CONTAINER_ERROR)
             }
             return decodeOpened(format, heldBytes = PageSizeLimits.imageIoHeldBytes(bytes))
         } finally {
@@ -168,7 +172,7 @@ object FfmpegImageDecoder {
         val format = AVFormatContext(null)
         val path = BytePointer(file.absolutePath, Charsets.UTF_8)
         try {
-            if (avformat_open_input(format, path, null, null as AVDictionary?) < 0) throw IOException("Not an image FFmpeg can open")
+            if (avformat_open_input(format, path, null, null as AVDictionary?) < 0) throw IOException(UNOPENED_CONTAINER_ERROR)
         } finally {
             path.close()
         }
@@ -508,6 +512,8 @@ object FfmpegImageDecoder {
             sws_freeContext(sws)
         }
     }
+
+    internal const val UNOPENED_CONTAINER_ERROR = "Not an image FFmpeg can open"
 
     // The matrices sws_getCoefficients knows; AVCOL_SPC_* and SWS_CS_* share these numbers
     private val SWS_MATRICES = setOf(1, 4, 5, 6, 7, 9, 10)

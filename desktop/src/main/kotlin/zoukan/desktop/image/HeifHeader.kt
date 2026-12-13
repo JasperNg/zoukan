@@ -17,7 +17,14 @@ internal object HeifHeader {
     fun primaryImageSize(bytes: ByteArray): Pair<Int, Int>? =
         runCatching { read(bytes) }.getOrNull()
 
-    private fun read(bytes: ByteArray): Pair<Int, Int>? {
+    /**
+     * Dimensions to enforce memory and decode-gate limits against: at least the uncropped `ispe`
+     * frame dimensions (so a huge `ispe` paired with a tiny or invalid `clap` cannot bypass limits).
+     */
+    fun decodedBounds(bytes: ByteArray): Pair<Int, Int>? =
+        runCatching { read(bytes, includeUncropped = true) }.getOrNull()
+
+    private fun read(bytes: ByteArray, includeUncropped: Boolean = false): Pair<Int, Int>? {
         val meta = boxes(bytes, 0, bytes.size).firstOrNull { it.type == "meta" } ?: return null
         // meta is a full box: version and flags before its children
         val children = boxes(bytes, meta.start + 4, meta.end)
@@ -34,8 +41,16 @@ internal object HeifHeader {
         val width = u32(bytes, ispe.start + 4)
         val height = u32(bytes, ispe.start + 8)
         if (width <= 0 || height <= 0 || width > Int.MAX_VALUE || height > Int.MAX_VALUE) return null
-        val clap = associated.firstOrNull { it.type == "clap" } ?: return width.toInt() to height.toInt()
-        return cleanApertureSize(bytes, clap, width.toInt(), height.toInt())
+        val ispeW = width.toInt()
+        val ispeH = height.toInt()
+        val clap = associated.firstOrNull { it.type == "clap" } ?: return ispeW to ispeH
+        val cropped = cleanApertureSize(bytes, clap, ispeW, ispeH)
+        if (!includeUncropped) return cropped
+        return if (cropped == null) {
+            ispeW to ispeH
+        } else {
+            maxOf(ispeW, cropped.first) to maxOf(ispeH, cropped.second)
+        }
     }
 
     /** Clean aperture crop dimensions from [clap] bounded by [width] x [height], or null if invalid. */

@@ -136,7 +136,7 @@ internal object PageSizeLimits {
         ImageFormats.sniff(bytes).let { it == Format.Avif || it == Format.Heif }
 
     private fun heifOrAvifSize(bytes: ByteArray): Pair<Int, Int>? =
-        HeifHeader.primaryImageSize(bytes) ?: FfmpegImageDecoder.probeSize(bytes)
+        HeifHeader.decodedBounds(bytes) ?: FfmpegImageDecoder.probeSize(bytes)
 
     /** The size Skia's codec reads from the header; null when Skia does not read the type. */
     private fun skiaSize(bytes: ByteArray): Pair<Int, Int>? = try {

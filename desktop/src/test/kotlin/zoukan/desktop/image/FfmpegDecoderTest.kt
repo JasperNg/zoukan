@@ -245,6 +245,26 @@ class FfmpegImageDecoderTest {
     }
 
     @Test
+    fun `huge ispe with small or invalid clap cannot bypass PageSizeLimits`() {
+        val hugeWithSmallClap = avifContainer(60_000, 60_000, clapPayload(20, 1, 16, 1))
+        val hugeWithInvalidClap = avifContainer(60_000, 60_000, clapPayload(20, 0, 16, 1))
+        HeifHeader.decodedBounds(hugeWithSmallClap) shouldBe (60_000 to 60_000)
+        HeifHeader.decodedBounds(hugeWithInvalidClap) shouldBe (60_000 to 60_000)
+        listOf(hugeWithSmallClap, hugeWithInvalidClap).forEach { bytes ->
+            PageSizeLimits.declaredSize(bytes) shouldBe (60_000 to 60_000)
+            shouldThrow<UnreadableImageException> { PageSizeLimits.checkDeclaredSize(bytes) }
+            shouldThrow<UnreadableImageException> { PageImage.decode(bytes) }
+        }
+    }
+
+    @Test
+    fun `probeSize returns null on LinkageError, IOException, and RuntimeException`() {
+        FfmpegImageDecoder.probeSize(ByteArray(0)) { throw UnsatisfiedLinkError("missing native") } shouldBe null
+        FfmpegImageDecoder.probeSize(ByteArray(0)) { throw java.io.IOException("io") } shouldBe null
+        FfmpegImageDecoder.probeSize(ByteArray(0)) { throw IllegalStateException("rt") } shouldBe null
+    }
+
+    @Test
     fun `FfmpegImageDecoder probes dimensions without decoding and PageSizeLimits rejects absurd AVIF`() {
         FfmpegImageDecoder.probeSize(fixture("red-32x24.avif")) shouldBe (32 to 24)
         FfmpegImageDecoder.probeSize(fixture("blue-16x40.avif")) shouldBe (16 to 40)
