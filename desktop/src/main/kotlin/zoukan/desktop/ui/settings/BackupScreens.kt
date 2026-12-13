@@ -125,19 +125,15 @@ object CreateBackupScreen : Screen {
                 onClickAction = {
                     if (picking) return@ColumnWithAction
                     if (backupStatusFlow.value == null) {
-                        picking = true
-                        scope.launch {
-                            try {
-                                // Android's CreateDocument picker, with the backup's file name filled in
-                                val file = chooseBackupFile(window)
-                                if (file != null) {
-                                    model.createBackup(file)
-                                    navigator.pop()
-                                }
-                            } finally {
-                                picking = false
-                            }
-                        }
+                        scope.launchPickedFile(
+                            onPicking = { picking = it },
+                            // Android's CreateDocument picker, with the backup's file name filled in
+                            pick = { chooseBackupFile(window) },
+                            onPicked = { file ->
+                                model.createBackup(file)
+                                navigator.pop()
+                            },
+                        )
                     } else {
                         Toasts.show(localized(MR.strings.backup_in_progress))
                     }

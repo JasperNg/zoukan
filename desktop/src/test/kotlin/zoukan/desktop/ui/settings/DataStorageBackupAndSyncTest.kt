@@ -37,9 +37,12 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -450,6 +453,79 @@ class BackupButtonsTest {
 
         dirs.backups.isDirectory shouldBe true
         picks.get() shouldBe 1
+    }
+
+    @Test
+    fun `cancelling scope while modal backup picker returns a file skips post-pick action`() = runBlocking {
+        val pickedFile = File(temp, "backup.tachibk").apply { writeBytes(byteArrayOf(1)) }
+        Injekt.addSingleton(ZoukanDirs(temp))
+        Injekt.addSingleton(mockk<ZoukanStorage> { every { isAvailable } returns false })
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var picking = false
+        var handled: File? = null
+        SystemEffects.current = object : SystemEffects by SystemEffects.Native {
+            override fun pickFile(request: FileRequest): File? {
+                picks.incrementAndGet()
+                scope.cancel()
+                return pickedFile
+            }
+        }
+
+        scope.launchPickedFile(
+            onPicking = { picking = it },
+            pick = { pickBackupFile(null) },
+            onPicked = { handled = it },
+        )
+        scope.coroutineContext[Job]?.children?.toList()?.joinAll()
+
+        picks.get() shouldBe 1
+        handled shouldBe null
+        picking shouldBe false
+    }
+
+    @Test
+    fun `disposing BackupButtons while picker lookup runs does not push RestoreBackupScreen`() = runDesktopComposeUiTest {
+        val releaseLookup = CountDownLatch(1)
+        val lookupStarted = CountDownLatch(1)
+        val pickedFile = File(temp, "restore.tachibk").apply { writeBytes(byteArrayOf(1)) }
+        Injekt.addSingleton(ZoukanDirs(temp))
+        Injekt.addSingleton(
+            mockk<ZoukanStorage> {
+                every { isAvailable } answers {
+                    lookupStarted.countDown()
+                    releaseLookup.await(5, TimeUnit.SECONDS)
+                    false
+                }
+            },
+        )
+        SystemEffects.current = object : SystemEffects by SystemEffects.Native {
+            override fun pickFile(request: FileRequest): File? {
+                picks.incrementAndGet()
+                return pickedFile
+            }
+        }
+        var mounted by mutableStateOf(true)
+        lateinit var navigator: Navigator
+        setContent {
+            Navigator(Blank) { nav ->
+                navigator = nav
+                if (mounted) BackupButtons()
+            }
+        }
+
+        try {
+            onNodeWithText(localized(MR.strings.pref_restore_backup)).performClick()
+            lookupStarted.await(5, TimeUnit.SECONDS) shouldBe true
+            mounted = false
+            waitForIdle()
+        } finally {
+            releaseLookup.countDown()
+        }
+        waitForIdle()
+
+        navigator.lastItem shouldBe Blank
+        picks.get() shouldBe 0
     }
 
     @Test

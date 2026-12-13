@@ -38,7 +38,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.navigator.Navigator
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tachiyomi.domain.manga.interactor.GetFavorites
 import tachiyomi.i18n.MR
@@ -63,6 +62,7 @@ import zoukan.desktop.ui.common.InfoScreen
 import zoukan.desktop.ui.common.collectAsState
 import zoukan.desktop.ui.settings.StorageLocationPreference
 import zoukan.desktop.ui.settings.ThemeSection
+import zoukan.desktop.ui.settings.launchPickedFile
 import zoukan.desktop.ui.settings.pickBackupFile
 import zoukan.desktop.ui.whatsnew.UpdatedDialog
 import zoukan.desktop.ui.whatsnew.WhatsNew
@@ -203,22 +203,18 @@ fun OnboardingScreen(
                             onRestoreBackup = {
                                 // The picker's start folder is looked up off the UI thread first
                                 if (!pickingBackup) {
-                                    pickingBackup = true
-                                    scope.launch {
-                                        try {
-                                            val file = pickBackupFile(window)
-                                            if (file != null) {
-                                                onComplete()
-                                                // The restore's progress shows in Settings > Data and storage
-                                                zoukan.desktop.ui.settings.openSettingsCategory(zoukan.desktop.ui.settings.SettingsCategory.Data)
-                                                onOpenSettings()
-                                                // Android's Restore backup screen: what to restore, and what the backup needs
-                                                onOpenScreen(zoukan.desktop.ui.settings.RestoreBackupScreen(file.path))
-                                            }
-                                        } finally {
-                                            pickingBackup = false
-                                        }
-                                    }
+                                    scope.launchPickedFile(
+                                        onPicking = { pickingBackup = it },
+                                        pick = { pickBackupFile(window) },
+                                        onPicked = { file ->
+                                            onComplete()
+                                            // The restore's progress shows in Settings > Data and storage
+                                            zoukan.desktop.ui.settings.openSettingsCategory(zoukan.desktop.ui.settings.SettingsCategory.Data)
+                                            onOpenSettings()
+                                            // Android's Restore backup screen: what to restore, and what the backup needs
+                                            onOpenScreen(zoukan.desktop.ui.settings.RestoreBackupScreen(file.path))
+                                        },
+                                    )
                                 }
                             },
                         )

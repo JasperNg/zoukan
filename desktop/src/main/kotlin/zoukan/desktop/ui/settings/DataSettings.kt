@@ -40,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -362,7 +363,7 @@ internal fun DataFolderPreference(
                 val snapshot = state
                 if (snapshot != null && !busy) {
                     chooseFolder(window, snapshot.pickerStart, localized(DMR.strings.choose_the_data_folder))?.let { picked ->
-                        beginCheck(target = picked, newRoot = picked)
+                        if (scope.isActive) beginCheck(target = picked, newRoot = picked)
                     }
                 }
             }
@@ -476,7 +477,7 @@ internal fun StorageLocationPreference(
                 busy = false
                 throw t
             }
-            if (picked == null) {
+            if (!scope.isActive || picked == null) {
                 busy = false
                 return@SettingRow
             }
@@ -580,14 +581,11 @@ internal fun BackupButtons() {
                 onClick = {
                     // A second click can land before the recomposition that disables the button
                     if (!picking) {
-                        picking = true
-                        scope.launch {
-                            try {
-                                pickBackupFile(window, dirs)?.let { navigator.push(RestoreBackupScreen(it.path)) }
-                            } finally {
-                                picking = false
-                            }
-                        }
+                        scope.launchPickedFile(
+                            onPicking = { picking = it },
+                            pick = { pickBackupFile(window, dirs) },
+                            onPicked = { navigator.push(RestoreBackupScreen(it.path)) },
+                        )
                     }
                 },
                 enabled = canStart && !picking,
@@ -605,6 +603,28 @@ internal fun BackupButtons() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+/**
+ * Runs a modal file [pick] on this scope, guarding the post-pick [onPicked] action with [isActive]
+ * so locking or disposing the screen while the native picker is open does not touch a stale
+ * navigator or start work after leaving the screen.
+ */
+internal fun CoroutineScope.launchPickedFile(
+    onPicking: (Boolean) -> Unit,
+    pick: suspend () -> File?,
+    onPicked: (File) -> Unit,
+) {
+    onPicking(true)
+    launch {
+        try {
+            val file = pick()
+            if (!isActive || file == null) return@launch
+            onPicked(file)
+        } finally {
+            onPicking(false)
         }
     }
 }
