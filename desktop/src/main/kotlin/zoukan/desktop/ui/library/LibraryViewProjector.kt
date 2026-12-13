@@ -95,9 +95,10 @@ object LibraryViewProjector {
             cachedCount(null)
         }
 
-        val selectedCategoryModel = input.categories.firstOrNull { it.id == input.selectedCategory }.takeIf { !grouped }
+        val activeCategory = input.selectedCategory?.takeIf { id -> input.settings.categoryTabs && tabs.any { it.id == id } }
+        val selectedCategoryModel = input.categories.firstOrNull { it.id == activeCategory }.takeIf { !grouped }
         val effectiveSort = selectedCategoryModel?.takeIf { input.settings.categorized }?.sort ?: input.settings.sort
-        val filtered = inCategory(input.items, input.selectedCategory, grouped, groups).filter {
+        val filtered = inCategory(input.items, activeCategory, grouped, groups).filter {
             passes(it, input.query, input.searchResults, input.settings, input.tracks, input.downloadCounts, trackFilters)
         }
         val visible = sorted(filtered, effectiveSort, input.settings, input.tracks).map { lm ->

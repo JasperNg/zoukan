@@ -284,6 +284,58 @@ class LibraryProjectionAndFilteringTest {
                 ),
             )
             LibraryViewProjector.project(keepEmptySearch).tabs.map { it.id } shouldContainExactly listOf(0L, 1L, 2L)
+
+            // Selected category hidden by search (showEmptyCategoriesSearch = false): UI highlights All, so visible falls back to All
+            val desyncSearch = searchInput.copy(selectedCategory = 2L)
+            LibraryViewProjector.project(desyncSearch).let {
+                it.tabs.map { t -> t.id } shouldContainExactly listOf(1L)
+                it.visible.map { item -> item.id } shouldContainExactly listOf(1L)
+            }
+
+            // Selected category hidden by filter also falls back to All and uses global sort rather than hidden category sort
+            val reverseCat2 = Category(
+                2L,
+                "Drama",
+                2L,
+                LibrarySort(LibrarySort.Type.Alphabetical, LibrarySort.Direction.Descending).flag,
+                false,
+            )
+            val desyncFilter = input.copy(
+                items = listOf(
+                    entry(1, "Alpha", categories = listOf(1L), status = SManga.COMPLETED),
+                    entry(2, "Bravo", categories = listOf(1L), status = SManga.COMPLETED),
+                    entry(3, "Charlie", categories = listOf(2L), status = SManga.ONGOING),
+                ),
+                categories = listOf(Category(1L, "Action", 1L, 0L, false), reverseCat2),
+                selectedCategory = 2L,
+                settings = completedOnly.copy(
+                    sortPrefs = LibraryScreenModel.SortPrefs(
+                        sort = LibrarySort(LibrarySort.Type.Alphabetical, LibrarySort.Direction.Ascending),
+                        categorized = true,
+                    ),
+                ),
+            )
+            LibraryViewProjector.project(desyncFilter).visible.map { it.id } shouldContainExactly listOf(1L, 2L)
+
+            // When showEmptyCategoriesSearch = true, the empty selected tab stays in tabs so its list stays empty
+            val keepEmptySelected = desyncSearch.copy(
+                settings = LibraryScreenModel.Settings(
+                    displayPrefs = LibraryScreenModel.DisplayPrefs(showEmptyCategoriesSearch = true),
+                ),
+            )
+            LibraryViewProjector.project(keepEmptySelected).visible shouldBe emptyList()
+
+            // When categoryTabs = false, selectedCategory does not silently filter the hidden-tab library
+            val tabsHidden = input.copy(
+                selectedCategory = 2L,
+                settings = LibraryScreenModel.Settings(
+                    displayPrefs = LibraryScreenModel.DisplayPrefs(categoryTabs = false),
+                ),
+            )
+            LibraryViewProjector.project(tabsHidden).visible.map { it.id } shouldContainExactly listOf(1L, 2L, 3L)
+
+            // Clearing the search restores the selected category's filtering when its tab returns
+            LibraryViewProjector.project(desyncSearch.copy(query = "", searchResults = null)).visible.map { it.id } shouldContainExactly listOf(2L)
         }
 
         @Test
