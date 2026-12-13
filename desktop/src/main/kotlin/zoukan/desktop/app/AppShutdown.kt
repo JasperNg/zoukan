@@ -1,9 +1,12 @@
 package zoukan.desktop.app
 
 import app.cash.sqldelight.db.SqlDriver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
@@ -48,7 +51,8 @@ object AppShutdown {
 
     /**
      * @param databaseIdle returns once every database write queued before the call has run
-     * @param timeoutMs the longest the whole step may take
+     * @param timeoutMs the longest the whole step may take, split between stopping work and
+     *   flushing the database
      */
     suspend fun run(
         backgroundJobs: BackgroundJobs,
@@ -59,26 +63,40 @@ object AppShutdown {
         timeoutMs: Long = 5_000,
     ) {
         var stage = "stopping background work"
-        val finished = withTimeoutOrNull(timeoutMs) {
-            backgroundJobs.stop()
-            libraryUpdater.cancel()
-            libraryUpdater.join()
-            downloads.pause()
-            downloads.awaitBackgroundWork()
+        val workTimeoutMs = (timeoutMs * 3 / 5).coerceAtLeast(1L)
+        val dbTimeoutMs = (timeoutMs - workTimeoutMs).coerceAtLeast(1L)
+        try {
+            val workFinished = withTimeoutOrNull(workTimeoutMs) {
+                backgroundJobs.stop()
+                libraryUpdater.cancel()
+                downloads.pause()
+                libraryUpdater.join()
+                downloads.awaitBackgroundWork()
 
-            stage = "waiting for the app's background work"
-            while (true) {
-                val pending = appScope.coroutineContext.job.children.filter { it.isActive }.toList()
-                if (pending.isEmpty()) break
-                pending.forEach { it.join() }
+                stage = "waiting for the app's background work"
+                while (true) {
+                    val pending = appScope.coroutineContext.job.children.filter { it.isActive }.toList()
+                    if (pending.isEmpty()) break
+                    pending.forEach { it.join() }
+                }
             }
-
-            stage = "waiting for the database"
-            databaseIdle()
-        }
-        if (finished == null) {
-            val pending = appScope.coroutineContext.job.children.count { it.isActive }
-            logcat(LogPriority.WARN) { "Quitting did not wait any longer than ${timeoutMs}ms; stopped while $stage ($pending background tasks still running)" }
+            if (workFinished == null) {
+                val pending = appScope.coroutineContext.job.children.filter { it.isActive }.toList()
+                logcat(LogPriority.WARN) {
+                    "Quitting did not wait any longer than ${workTimeoutMs}ms; stopped while $stage (${pending.size} background tasks still running)"
+                }
+                pending.forEach { it.cancel(CancellationException("AppShutdown timed out while $stage")) }
+            }
+        } finally {
+            // Always run database flush/checkpoint in its own bounded phase even when background work timed out
+            withContext(NonCancellable) {
+                val dbFinished = withTimeoutOrNull(dbTimeoutMs) {
+                    databaseIdle()
+                }
+                if (dbFinished == null) {
+                    logcat(LogPriority.WARN) { "Quitting did not wait any longer than ${dbTimeoutMs}ms; stopped while waiting for the database" }
+                }
+            }
         }
     }
 }

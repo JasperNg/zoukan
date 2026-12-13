@@ -12,6 +12,7 @@ import java.nio.channels.OverlappingFileLockException
 import java.security.SecureRandom
 import java.util.HexFormat
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * One Zoukan window per data folder. With "keep running in the tray", opening Zoukan again (its
@@ -25,15 +26,24 @@ import java.util.concurrent.ConcurrentHashMap
 class SingleInstance private constructor(
     private val channel: FileChannel,
     private val lock: FileLock,
-    private val server: ServerSocket,
-    private val portFile: File,
+    private val server: ServerSocket?,
+    private val portFile: File?,
     private val commandFile: File? = null,
 ) : AutoCloseable {
+    private val closed = AtomicBoolean(false)
+    private val shutdownHook: AutoCloseable
+
+    init {
+        held += this
+        shutdownHook = ZoukanLifecycle.registerShutdownHook("zoukan-single-instance") { close() }
+    }
 
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        shutdownHook.close()
         held.remove(this)
-        runCatching { server.close() }
-        runCatching { portFile.delete() }
+        runCatching { server?.close() }
+        runCatching { portFile?.delete() }
         runCatching { commandFile?.delete() }
         runCatching { lock.release() }
         runCatching { channel.close() }
@@ -85,9 +95,7 @@ class SingleInstance private constructor(
             val portFile = File(root, PORT)
             portFile.writeText("${server.localPort} $token")
             Thread({ listen(server, token, onShow) }, "zoukan-single-instance").apply { isDaemon = true }.start()
-            val instance = SingleInstance(channel, lock, server, portFile)
-            held += instance
-            return Result.Acquired(instance)
+            return Result.Acquired(SingleInstance(channel, lock, server, portFile))
         }
 
         /**
@@ -102,9 +110,7 @@ class SingleInstance private constructor(
             // names the command, so Zoukan finding this lock later can say what holds the folder
             val commandFile = File(root, COMMAND)
             commandFile.writeText(command.ifBlank { "command" })
-            val instance = SingleInstance(channel, lock, ServerSocket(), File(root, PORT), commandFile)
-            held += instance
-            return instance
+            return SingleInstance(channel, lock, server = null, portFile = null, commandFile = commandFile)
         }
 
         /** Opens the folder's lock file and takes its lock; null (channel closed) when it is held. */

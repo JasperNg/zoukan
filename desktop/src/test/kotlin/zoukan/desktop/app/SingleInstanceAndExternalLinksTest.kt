@@ -3,6 +3,7 @@ package zoukan.desktop.app
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -17,6 +18,12 @@ import kotlin.system.exitProcess
 class SingleInstanceTest {
     @TempDir
     lateinit var root: File
+
+    @AfterEach
+    fun tearDown() {
+        SingleInstance.closeAll()
+        ZoukanLifecycle.reset()
+    }
 
     @Test
     fun `a second instance shows the first one and does not start`() {
@@ -109,6 +116,46 @@ class SingleInstanceTest {
         val app = SingleInstance.acquire(root) {}
         app.shouldBeInstanceOf<SingleInstance.Result.Acquired>()
         app.instance.close()
+    }
+
+    @Test
+    fun `ZoukanLifecycle shutdown closes an acquired SingleInstance and frees the lock`() {
+        val hooksBefore = ZoukanLifecycle.activeHookCount()
+        val first = SingleInstance.acquire(root) {}
+        first.shouldBeInstanceOf<SingleInstance.Result.Acquired>()
+        File(root, "zoukan.port").isFile shouldBe true
+        ZoukanLifecycle.activeHookCount() shouldBe hooksBefore + 1
+
+        ZoukanLifecycle.shutdown()
+
+        File(root, "zoukan.port").exists() shouldBe false
+        ZoukanLifecycle.activeHookCount() shouldBe 0
+        ZoukanLifecycle.reset()
+
+        val second = SingleInstance.acquire(root) {}
+        second.shouldBeInstanceOf<SingleInstance.Result.Acquired>()
+        second.instance.close()
+        ZoukanLifecycle.activeHookCount() shouldBe 0
+    }
+
+    @Test
+    fun `ZoukanLifecycle shutdown closes a command SingleInstance and deletes its command marker`() {
+        val hooksBefore = ZoukanLifecycle.activeHookCount()
+        SingleInstance.acquireForCommand(root, "backup create").shouldNotBeNull()
+        File(root, "zoukan.command").isFile shouldBe true
+        File(root, "zoukan.port").exists() shouldBe false
+        ZoukanLifecycle.activeHookCount() shouldBe hooksBefore + 1
+
+        ZoukanLifecycle.shutdown()
+
+        File(root, "zoukan.command").exists() shouldBe false
+        ZoukanLifecycle.activeHookCount() shouldBe 0
+        ZoukanLifecycle.reset()
+
+        val app = SingleInstance.acquire(root) {}
+        app.shouldBeInstanceOf<SingleInstance.Result.Acquired>()
+        app.instance.close()
+        ZoukanLifecycle.activeHookCount() shouldBe 0
     }
 
     @Test

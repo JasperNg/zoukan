@@ -614,4 +614,80 @@ class ShutdownOrderTest {
         }
         appScope.cancel()
     }
+
+    @Test
+    fun `databaseIdle still runs and hanging AppScope work is cancelled when AppScope times out`() = runBlocking<Unit> {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val stuckJob = appScope.launch { awaitCancellation() }
+        val jobs = mockk<BackgroundJobs>(relaxed = true)
+        val updater = mockk<LibraryUpdater>(relaxed = true)
+        val downloads = mockk<DownloadManager>(relaxed = true)
+        val databaseFlushed = AtomicBoolean(false)
+
+        withTimeout(10_000) {
+            AppShutdown.run(
+                jobs,
+                updater,
+                downloads,
+                appScope,
+                databaseIdle = { databaseFlushed.set(true) },
+                timeoutMs = 200,
+            )
+        }
+
+        databaseFlushed.get() shouldBe true
+        stuckJob.isCancelled shouldBe true
+        appScope.cancel()
+    }
+
+    @Test
+    fun `databaseIdle still runs when libraryUpdater join times out`() = runBlocking<Unit> {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val jobs = mockk<BackgroundJobs>(relaxed = true)
+        val updater = mockk<LibraryUpdater>(relaxed = true) {
+            coEvery { join() } coAnswers { awaitCancellation() }
+        }
+        val downloads = mockk<DownloadManager>(relaxed = true)
+        val databaseFlushed = AtomicBoolean(false)
+
+        withTimeout(10_000) {
+            AppShutdown.run(
+                jobs,
+                updater,
+                downloads,
+                appScope,
+                databaseIdle = { databaseFlushed.set(true) },
+                timeoutMs = 200,
+            )
+        }
+
+        databaseFlushed.get() shouldBe true
+        appScope.cancel()
+    }
+
+    @Test
+    fun `a hanging databaseIdle is bounded by its own timeout`() = runBlocking<Unit> {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val jobs = mockk<BackgroundJobs>(relaxed = true)
+        val updater = mockk<LibraryUpdater>(relaxed = true)
+        val downloads = mockk<DownloadManager>(relaxed = true)
+        val databaseEntered = AtomicBoolean(false)
+
+        withTimeout(5_000) {
+            AppShutdown.run(
+                jobs,
+                updater,
+                downloads,
+                appScope,
+                databaseIdle = {
+                    databaseEntered.set(true)
+                    awaitCancellation()
+                },
+                timeoutMs = 200,
+            )
+        }
+
+        databaseEntered.get() shouldBe true
+        appScope.cancel()
+    }
 }
