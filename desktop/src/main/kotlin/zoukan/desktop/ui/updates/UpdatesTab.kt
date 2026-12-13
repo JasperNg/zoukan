@@ -1,11 +1,6 @@
 package zoukan.desktop.ui.updates
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -194,6 +189,11 @@ class UpdatesScreenModel(
         // KMK -->
         /** The [groupByDateAndManga] keys of the groups the user expanded. */
         val expandedState: Set<String> = emptySet(),
+        /** Precomputed grouped/sorted list items (computed on Dispatchers.Default). */
+        @get:JvmName("updatesUiModel")
+        val uiModel: List<UpdatesUiModel> = buildUpdatesUiModel(items),
+        /** The chapters in the order the list shows them, an entry's chapters together under their leader. */
+        val displayOrder: List<UpdatesWithRelations> = uiModel.mapNotNull { (it as? UpdatesUiModel.Item)?.item },
         // KMK <--
     ) {
         val selecting: Boolean get() = selected.isNotEmpty()
@@ -205,36 +205,7 @@ class UpdatesScreenModel(
          * grouped by entry. The first chapter of each entry leads its group; the others show only
          * while the group is expanded.
          */
-        fun getUiModel(): List<UpdatesUiModel> = builtUiModel
-
-        // Built once per state, not on every recomposition
-        private val builtUiModel: List<UpdatesUiModel> by lazy {
-            items
-                .groupBy { Dates.toLocalDate(it.dateFetch) }
-                .flatMap { (date, mangas) ->
-                    val header = UpdatesUiModel.Header(date, mangas.size)
-                    val mangaItems = mangas
-                        .groupBy { it.mangaId }
-                        .values
-                        .flatMap { mangaChapters ->
-                            val isExpandable = mangaChapters.size > 1
-                            var lastMangaId = -1L
-                            mangaChapters.map { chapter ->
-                                if (chapter.mangaId != lastMangaId) {
-                                    lastMangaId = chapter.mangaId
-                                    UpdatesUiModel.Leader(chapter, isExpandable)
-                                } else {
-                                    UpdatesUiModel.Item(chapter, isExpandable)
-                                }
-                            }
-                        }
-                    listOf(header) + mangaItems
-                }
-                .distinctBy { it.listKey() }
-        }
-
-        /** The chapters in the order the list shows them, an entry's chapters together under their leader. */
-        val displayOrder: List<UpdatesWithRelations> by lazy { getUiModel().mapNotNull { (it as? UpdatesUiModel.Item)?.item } }
+        fun getUiModel(): List<UpdatesUiModel> = uiModel
 
         /**
          * Shift-click: this state with every chapter between the last selected one and [item]
@@ -280,28 +251,24 @@ class UpdatesScreenModel(
                 items to if (only) f.copy(downloaded = TriState.ENABLED_IS) else f
             }
                 .collectLatest { (fetched, f) ->
-                    // KMK -->
-                    // Each entry's chapters of a day: the unread ones oldest first, then the read ones newest first
-                    val all = fetched
-                        .groupBy { Dates.toLocalDate(it.dateFetch) }
-                        .flatMap { (_, mangas) ->
-                            mangas.groupBy { it.mangaId }
-                                .values
-                                .flatMap { mangaChapters ->
-                                    val (unread, read) = mangaChapters.partition { !it.read }
-                                    unread.sortedBy { it.dateFetch } + read.sortedByDescending { it.dateFetch }
+                    val (items, uiModel, displayOrder) = withContext(Dispatchers.Default) {
+                        // KMK -->
+                        // Each entry's chapters of a day: the unread ones oldest first, then the read ones newest first
+                        val all = sortUpdatesByDayAndRead(fetched)
+                        // KMK <--
+                        val filtered = if (f.downloaded == TriState.DISABLED) {
+                            all
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                all.filter { item ->
+                                    val downloaded = runCatching { isDownloaded(downloadManager, item) }.getOrDefault(false)
+                                    if (f.downloaded == TriState.ENABLED_IS) downloaded else !downloaded
                                 }
-                        }
-                    // KMK <--
-                    val items = if (f.downloaded == TriState.DISABLED) {
-                        all
-                    } else {
-                        withContext(Dispatchers.IO) {
-                            all.filter { item ->
-                                val downloaded = runCatching { isDownloaded(downloadManager, item) }.getOrDefault(false)
-                                if (f.downloaded == TriState.ENABLED_IS) downloaded else !downloaded
                             }
                         }
+                        val built = buildUpdatesUiModel(filtered)
+                        val order = built.mapNotNull { (it as? UpdatesUiModel.Item)?.item }
+                        Triple(filtered, built, order)
                     }
                     val ids = items.mapTo(HashSet()) { it.chapterId }
                     mutableState.update {
@@ -311,6 +278,8 @@ class UpdatesScreenModel(
                             filters = f,
                             // Chapters that left the list leave the selection too
                             selected = ListSelection(it.selected).retain(ids).ids,
+                            uiModel = uiModel,
+                            displayOrder = displayOrder,
                         )
                     }
                     val downloaded = withContext(Dispatchers.IO) { downloadedIds(items) }
@@ -472,33 +441,32 @@ fun UpdatesTab(model: UpdatesScreenModel) {
             state.loading -> LoadingScreen()
             state.items.isEmpty() && state.filters.active -> EmptyScreen(localized(DMR.strings.no_updates_match_the_filters))
             state.items.isEmpty() -> EmptyScreen(localized(DMR.strings.no_recent_updates_press_refresh_to))
-            else -> LazyColumn(Modifier.fillMaxSize()) {
-                // Android's "Library last updated" line above the updates
-                item(key = "updates-lastUpdated") { LastUpdatedLine() }
-                // KMK's updatesUiItems
-                items(
-                    items = state.getUiModel(),
-                    contentType = {
-                        when (it) {
-                            is UpdatesUiModel.Header -> "header"
-                            is UpdatesUiModel.Item -> "item"
+            else -> {
+                val visibleItems = remember(state.uiModel, state.expandedState) {
+                    visibleUpdatesUiItems(state.uiModel, state.expandedState)
+                }
+                LazyColumn(Modifier.fillMaxSize()) {
+                    // Android's "Library last updated" line above the updates
+                    item(key = "updates-lastUpdated") { LastUpdatedLine() }
+                    // KMK's updatesUiItems
+                    items(
+                        items = visibleItems,
+                        contentType = {
+                            when (it) {
+                                is UpdatesUiModel.Header -> "header"
+                                is UpdatesUiModel.Item -> "item"
+                            }
+                        },
+                        key = { it.listKey() },
+                    ) { uiItem ->
+                        if (uiItem is UpdatesUiModel.Header) {
+                            DateHeading(uiItem.date, uiItem.mangaCount, Modifier.padding(top = 4.dp))
+                            return@items
                         }
-                    },
-                    key = { it.listKey() },
-                ) { uiItem ->
-                    if (uiItem is UpdatesUiModel.Header) {
-                        DateHeading(uiItem.date, uiItem.mangaCount, Modifier.padding(top = 4.dp))
-                        return@items
-                    }
-                    val item = (uiItem as UpdatesUiModel.Item).item
-                    // KMK -->
-                    val isLeader = uiItem is UpdatesUiModel.Leader
-                    val isExpanded = item.groupByDateAndManga() in state.expandedState
-                    AnimatedVisibility(
-                        visible = isLeader || isExpanded,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
-                    ) {
+                        val item = (uiItem as UpdatesUiModel.Item).item
+                        // KMK -->
+                        val isLeader = uiItem is UpdatesUiModel.Leader
+                        val isExpanded = item.groupByDateAndManga() in state.expandedState
                         // KMK <--
                         UpdateRow(
                             item = item,
@@ -674,6 +642,48 @@ fun UpdatesUiModel.listKey(): String = when (this) {
 
 /** String to identify which manga's update on which day it is collapsing */
 fun UpdatesWithRelations.groupByDateAndManga() = "${Dates.toLocalDate(dateFetch).toEpochDay()}-$mangaId"
+
+internal fun sortUpdatesByDayAndRead(fetched: List<UpdatesWithRelations>): List<UpdatesWithRelations> = fetched
+    .groupBy { Dates.toLocalDate(it.dateFetch) }
+    .flatMap { (_, mangas) ->
+        mangas.groupBy { it.mangaId }
+            .values
+            .flatMap { mangaChapters ->
+                val (unread, read) = mangaChapters.partition { !it.read }
+                unread.sortedBy { it.dateFetch } + read.sortedByDescending { it.dateFetch }
+            }
+    }
+
+internal fun buildUpdatesUiModel(items: List<UpdatesWithRelations>): List<UpdatesUiModel> = items
+    .groupBy { Dates.toLocalDate(it.dateFetch) }
+    .flatMap { (date, mangas) ->
+        val header = UpdatesUiModel.Header(date, mangas.size)
+        val mangaItems = mangas
+            .groupBy { it.mangaId }
+            .values
+            .flatMap { mangaChapters ->
+                val isExpandable = mangaChapters.size > 1
+                var lastMangaId = -1L
+                mangaChapters.map { chapter ->
+                    if (chapter.mangaId != lastMangaId) {
+                        lastMangaId = chapter.mangaId
+                        UpdatesUiModel.Leader(chapter, isExpandable)
+                    } else {
+                        UpdatesUiModel.Item(chapter, isExpandable)
+                    }
+                }
+            }
+        listOf(header) + mangaItems
+    }
+    .distinctBy { it.listKey() }
+
+internal fun visibleUpdatesUiItems(uiModel: List<UpdatesUiModel>, expandedState: Set<String>): List<UpdatesUiModel> =
+    uiModel.filter { uiItem ->
+        when (uiItem) {
+            is UpdatesUiModel.Header, is UpdatesUiModel.Leader -> true
+            is UpdatesUiModel.Item -> uiItem.item.groupByDateAndManga() in expandedState
+        }
+    }
 
 /** Android's DateHeading (mihon upcoming) as the Updates screen uses it: the day and its chapter count. */
 @Composable

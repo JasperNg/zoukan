@@ -117,6 +117,35 @@ class UpdatesUiModelTest {
 
         (state.getUiModel() === state.getUiModel()) shouldBe true
         (state.displayOrder === state.displayOrder) shouldBe true
+
+        val copied = state.copy(selected = setOf(1L), expandedState = setOf("expanded"))
+        (copied.getUiModel() === state.getUiModel()) shouldBe true
+        (copied.displayOrder === state.displayOrder) shouldBe true
+    }
+
+    @Test
+    fun `collapsed non-leader items are filtered out before LazyColumn`() {
+        val items = listOf(
+            update(mangaId = 1, chapterId = 13, dateFetch = at(today, 20)),
+            update(mangaId = 1, chapterId = 12, dateFetch = at(today, 18)),
+            update(mangaId = 2, chapterId = 22, dateFetch = at(today, 17)),
+            update(mangaId = 2, chapterId = 21, dateFetch = at(today, 16)),
+        )
+        val uiModel = UpdatesScreenModel.State(items = items).getUiModel()
+
+        visibleUpdatesUiItems(uiModel, emptySet()).describe() shouldBe listOf(
+            "H $today 4",
+            "L 13+",
+            "L 22+",
+        )
+
+        val expandedFirst = items[0].groupByDateAndManga()
+        visibleUpdatesUiItems(uiModel, setOf(expandedFirst)).describe() shouldBe listOf(
+            "H $today 4",
+            "L 13+",
+            "I 12",
+            "L 22+",
+        )
     }
 
     @Test

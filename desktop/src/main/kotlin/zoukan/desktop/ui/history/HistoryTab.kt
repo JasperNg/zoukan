@@ -66,6 +66,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tachiyomi.core.common.preference.TriState
 import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.history.interactor.GetHistory
@@ -201,16 +202,12 @@ class HistoryScreenModel(
         /** Chapter ids picked for removal, as Komikku's History selection */
         val selection: ListSelection<Long> = ListSelection(),
         // ZOUKAN <--
+        /** The rows by the day they were read (null: unknown), in list order (computed on Dispatchers.Default). */
+        val groups: List<Pair<java.time.LocalDate?, List<HistoryWithRelations>>> = groupHistoryByDate(items),
     ) {
         val selected: Set<Long> get() = selection.ids
         val selecting: Boolean get() = selection.selecting
-        // Built once per state, not on every recomposition
-        val selectedItems: List<HistoryWithRelations> by lazy { items.filter { it.chapterId in selection } }
-
-        /** The rows by the day they were read (null: unknown), in list order. */
-        val groups: List<Pair<java.time.LocalDate?, List<HistoryWithRelations>>> by lazy {
-            items.groupBy { it.readAt?.time?.let(zoukan.desktop.ui.common.Dates::toLocalDate) }.toList()
-        }
+        val selectedItems: List<HistoryWithRelations> get() = items.filter { it.chapterId in selection }
     }
 
     private val query = MutableStateFlow("")
@@ -232,7 +229,9 @@ class HistoryScreenModel(
                     ).map { items -> items to f }
                 }
                 .collect { (items, f) ->
-                    val ids = items.mapTo(HashSet()) { it.chapterId }
+                    val (ids, groups) = withContext(Dispatchers.Default) {
+                        items.mapTo(HashSet()) { it.chapterId } to groupHistoryByDate(items)
+                    }
                     mutableState.update {
                         it.copy(
                             loading = false,
@@ -240,6 +239,7 @@ class HistoryScreenModel(
                             filters = f,
                             // Rows that left the list leave the selection too
                             selection = it.selection.retain(ids),
+                            groups = groups,
                         )
                     }
                     // Off the collecting coroutine, so the next search is not held up by these lookups
@@ -570,6 +570,9 @@ private fun HistoryFilterDialog(preferences: HistoryPreferences, onDismiss: () -
 private fun HistoryScreenModel.screenModelScopeLaunch(block: suspend () -> Unit) {
     screenModelScope.launch { block() }
 }
+
+private fun groupHistoryByDate(items: List<HistoryWithRelations>): List<Pair<java.time.LocalDate?, List<HistoryWithRelations>>> =
+    items.groupBy { it.readAt?.time?.let(zoukan.desktop.ui.common.Dates::toLocalDate) }.toList()
 
 private fun formatNumber(number: Double): String =
     if (number == number.toLong().toDouble()) number.toLong().toString() else number.toString()

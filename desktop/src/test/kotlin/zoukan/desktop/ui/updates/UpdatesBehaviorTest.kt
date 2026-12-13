@@ -1,7 +1,9 @@
 package zoukan.desktop.ui.updates
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -205,10 +207,15 @@ class UpdatesBehaviorTest {
                 setContent { cafe.adriel.voyager.navigator.Navigator(BlankScreen(model)) }
                 waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("updates-leader").fetchSemanticsNodes().size == 2 }
                 onAllNodesWithTag("updates-item").fetchSemanticsNodes().size shouldBe 0
+                fun listRowCount() =
+                    onNode(hasScrollToIndexAction()).fetchSemanticsNode().config[SemanticsProperties.CollectionInfo].rowCount
+                // 1 LastUpdatedLine + 1 DateHeading + 2 Leaders (no 0px hidden slots for collapsed items)
+                listRowCount() shouldBe 4
 
                 // Expand first group -> reveals Alpha's 2 extra chapters
                 onAllNodes(hasContentDescription(localized(DMR.strings.expand))).onFirst().performClick()
                 waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("updates-item").fetchSemanticsNodes().size == 2 }
+                listRowCount() shouldBe 6
 
                 // Row Mark as read marks only that chapter, then Mark as unread reverts it
                 onAllNodes(hasContentDescription(localized(MR.strings.action_mark_as_read))).onFirst().performClick()
@@ -224,6 +231,7 @@ class UpdatesBehaviorTest {
                 // Collapse hides Alpha's extra chapters again
                 onAllNodes(hasContentDescription(localized(DMR.strings.collapse))).onFirst().performClick()
                 waitUntil(timeoutMillis = 10_000) { onAllNodesWithTag("updates-item").fetchSemanticsNodes().isEmpty() }
+                listRowCount() shouldBe 4
 
                 // Right-click folded Alpha leader -> Select selects all 3 chapters of Alpha
                 onAllNodesWithTag("updates-leader").onFirst().performMouseInput { rightClick() }
