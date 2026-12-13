@@ -57,12 +57,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.PointerButton
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerKeyboardModifiers
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isMetaPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -112,6 +114,20 @@ fun Modifier.selectableClick(onContextMenu: ((Offset) -> Unit)? = null, onClick:
             val m = mods.value
             mods.value = null
             onClick(clickKind(shift = m?.isShiftPressed == true, ctrl = m?.isCtrlPressed == true, meta = m?.isMetaPressed == true))
+        }
+        // Clear captured modifiers on Final pass if the press was cancelled (dragged off, scrolled, or exited)
+        .pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                    when (event.type) {
+                        PointerEventType.Release, PointerEventType.Exit ->
+                            if (event.changes.none { it.pressed }) mods.value = null
+                        PointerEventType.Move ->
+                            if (event.changes.any { it.isConsumed }) mods.value = null
+                    }
+                }
+            }
         }
 }
 

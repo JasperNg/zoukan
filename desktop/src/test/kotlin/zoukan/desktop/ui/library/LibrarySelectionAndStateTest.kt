@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -151,6 +152,50 @@ class LibrarySelectionAndStateTest {
 
             clicks shouldBe listOf(ClickKind.Range, ClickKind.Toggle, ClickKind.Plain, ClickKind.Plain)
             contextClicks shouldBe listOf(1, 1)
+        }
+
+        @Test
+        fun `selectableClick clears modifiers when a press is dragged off and released outside`() = runDesktopComposeUiTest {
+            val clicks = mutableListOf<ClickKind>()
+            setContent {
+                Box(Modifier.size(300.dp)) {
+                    Box(
+                        Modifier
+                            .size(100.dp)
+                            .testTag("target")
+                            .selectableClick(onClick = { clicks += it }),
+                    )
+                }
+            }
+            waitForIdle()
+
+            // Shift + press, drag outside target bounds, release -> does not click and does not leak Shift
+            onRoot().performKeyInput { keyDown(Key.ShiftLeft) }
+            onNodeWithTag("target").performMouseInput {
+                moveTo(center)
+                press()
+                moveTo(Offset(right + 50f, bottom + 50f))
+                release()
+            }
+            onRoot().performKeyInput { keyUp(Key.ShiftLeft) }
+            waitForIdle()
+
+            // Ctrl + press, drag outside target bounds, release -> does not click and does not leak Ctrl
+            onRoot().performKeyInput { keyDown(Key.CtrlLeft) }
+            onNodeWithTag("target").performMouseInput {
+                moveTo(center)
+                press()
+                moveTo(Offset(right + 50f, bottom + 50f))
+                release()
+            }
+            onRoot().performKeyInput { keyUp(Key.CtrlLeft) }
+            waitForIdle()
+
+            // Plain non-pointer click afterwards must see ClickKind.Plain
+            onNodeWithTag("target").performClick()
+            waitForIdle()
+
+            clicks shouldBe listOf(ClickKind.Plain)
         }
     }
 
