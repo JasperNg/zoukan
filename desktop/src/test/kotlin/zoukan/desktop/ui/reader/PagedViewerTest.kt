@@ -16,10 +16,10 @@ import cafe.adriel.voyager.core.model.screenModelScope
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.kotest.matchers.comparables.shouldBeGreaterThan
-import io.kotest.matchers.floats.shouldBeLessThan
 import io.kotest.matchers.floats.shouldBeWithinPercentageOf
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.ranges.shouldBeIn
 import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
 import io.mockk.every
@@ -377,9 +377,22 @@ class PagedViewerTest {
             tall.pan.y shouldBe -80f
             tall.panVertically(down = true) shouldBe true
             tall.pan.y shouldBe -160f
-            // As it is: the press that reaches the bottom both pans the rest of the way and turns
-            tall.panVertically(down = true) shouldBe false
+            // Reaching the bottom edge consumes the press instead of turning immediately
+            tall.panVertically(down = true) shouldBe true
             tall.pan.y shouldBe -200f
+            tall.panVertically(down = true) shouldBe false
+
+            // Panning back up also stops at the top edge before turning
+            tall.panVertically(down = false) shouldBe true
+            tall.pan.y shouldBe -120f
+            tall.panVertically(down = false) shouldBe true
+            tall.pan.y shouldBe -40f
+            tall.panVertically(down = false) shouldBe true
+            tall.pan.y shouldBe 0f
+            tall.panVertically(down = false) shouldBe false
+
+            // Sub-pixel residue within 0.5 px of the edge turns without wasting a keypress
+            tall.pan = Offset(0f, -199.7f)
             tall.panVertically(down = true) shouldBe false
 
             val fits = zoom(IntSize(100, 100))
@@ -695,6 +708,21 @@ class PagedViewerTest {
 
             webtoon.onWheelZoom(deltaY = 1f)
             webtoon.zoom shouldBe (1f / WebtoonZoomController.WHEEL_ZOOM_STEP)
+            webtoon.onWheelZoom(deltaY = 0f)
+            webtoon.zoom shouldBe (1f / WebtoonZoomController.WHEEL_ZOOM_STEP)
+            webtoon.onWheelZoom(deltaY = Float.NaN)
+            webtoon.zoom shouldBe (1f / WebtoonZoomController.WHEEL_ZOOM_STEP)
+            webtoon.reset()
+            webtoon.onWheelZoom(deltaY = -0.25f)
+            webtoon.zoom shouldBeIn (1.01f..1.05f)
+            webtoon.reset()
+            webtoon.onWheelZoom(deltaY = -10f)
+            webtoon.zoom.shouldBeWithinPercentageOf(
+                WebtoonZoomController.WHEEL_ZOOM_STEP * WebtoonZoomController.WHEEL_ZOOM_STEP * WebtoonZoomController.WHEEL_ZOOM_STEP,
+                0.01,
+            )
+            webtoon.reset()
+            webtoon.onWheelZoom(deltaY = 1f)
 
             // Enabling disableZoomOut clamps zoomed-out strip back to 1f
             webtoon.updateMinZoom(1f)
@@ -727,8 +755,50 @@ class PagedViewerTest {
             PagedWheel.zooms(ctrl = true, meta = false) shouldBe true
             PagedWheel.zooms(ctrl = false, meta = true) shouldBe true
             PagedWheel.zooms(ctrl = false, meta = false) shouldBe false
-            PagedWheel.zoomFactor(-1f) shouldBeGreaterThan 1f
-            PagedWheel.zoomFactor(1f) shouldBeLessThan 1f
+            PagedWheel.zoomFactor(-1f) shouldBe 1.15f
+            PagedWheel.zoomFactor(1f) shouldBe (1f / 1.15f)
+            PagedWheel.zoomFactor(0f) shouldBe 1f
+            PagedWheel.zoomFactor(Float.NaN) shouldBe 1f
+            PagedWheel.zoomFactor(-0.25f) shouldBeIn (1.01f..1.06f)
+            PagedWheel.zoomFactor(-10f).shouldBeWithinPercentageOf(1.15f * 1.15f * 1.15f, 0.01)
+        }
+
+        @Test
+        fun `wheel pan stops cleanly at edges and ignores jitter on non-overflowing axes`() {
+            val tall = PageZoom().apply {
+                viewport = IntSize(100, 100)
+                contentSize = IntSize(100, 300)
+            }
+            // Horizontal trackpad jitter while scrolling vertically does not trigger a page turn
+            PagedWheel.pan(tall, Offset(x = 0.5f, y = 1f)) shouldBe true
+            tall.pan shouldBe Offset(0f, -80f)
+            PagedWheel.pan(tall, Offset(x = -0.5f, y = 1f)) shouldBe true
+            tall.pan shouldBe Offset(0f, -160f)
+            // Reaching the bottom edge consumes the scroll instead of turning immediately
+            PagedWheel.pan(tall, Offset(x = 0.5f, y = 1f)) shouldBe true
+            tall.pan shouldBe Offset(0f, -200f)
+            // Next scroll at the edge turns the page
+            PagedWheel.pan(tall, Offset(x = 0f, y = 1f)) shouldBe false
+
+            // Sub-pixel residue within 0.5 px of the edge does not block turning
+            tall.pan = Offset(0f, -199.7f)
+            PagedWheel.pan(tall, Offset(x = 0f, y = 1f)) shouldBe false
+
+            // Wide-only page does not swallow vertical scroll, only horizontal scroll
+            val wide = PageZoom().apply {
+                viewport = IntSize(100, 100)
+                contentSize = IntSize(300, 100)
+            }
+            PagedWheel.pan(wide, Offset(x = 0f, y = 1f)) shouldBe false
+            PagedWheel.pan(wide, Offset(x = 1f, y = 0f)) shouldBe true
+            wide.pan shouldBe Offset(-80f, 0f)
+
+            // Non-overflowing page never pans
+            val fits = PageZoom().apply {
+                viewport = IntSize(100, 100)
+                contentSize = IntSize(100, 100)
+            }
+            PagedWheel.pan(fits, Offset(x = 1f, y = 1f)) shouldBe false
         }
     }
 

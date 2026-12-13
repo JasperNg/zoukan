@@ -8,12 +8,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import zoukan.desktop.app.FitModes
+import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** Shared zoom math and bounds used across paged and webtoon viewers. */
 internal object ReaderZoomMath {
     const val DOUBLE_TAP_RESET_THRESHOLD = 1.01f
     const val DOUBLE_TAP_TARGET_ZOOM = 2f
+    private const val MAX_WHEEL_STEPS = 3f
 
     fun clampZoom(value: Float, minZoom: Float, maxZoom: Float): Float =
         value.coerceIn(minZoom, maxZoom.coerceAtLeast(minZoom))
@@ -22,6 +25,11 @@ internal object ReaderZoomMath {
 
     fun doubleTapTarget(currentZoom: Float, minZoom: Float, maxZoom: Float): Float =
         if (isZoomedIn(currentZoom)) 1f else clampZoom(DOUBLE_TAP_TARGET_ZOOM, minZoom, maxZoom)
+
+    fun wheelZoomFactor(base: Float, deltaY: Float): Float {
+        if (deltaY.isNaN() || deltaY == 0f) return 1f
+        return base.pow(-deltaY.coerceIn(-MAX_WHEEL_STEPS, MAX_WHEEL_STEPS))
+    }
 }
 
 /**
@@ -77,8 +85,8 @@ class PageZoom {
      */
     internal fun panVertically(down: Boolean): Boolean {
         if (!overflowsY) return false
-        val step = viewport.height * 0.8f
-        return panBy(Offset(0f, if (down) -step else step)).y == 0f
+        val step = Offset(0f, if (down) -viewport.height * 0.8f else viewport.height * 0.8f)
+        return abs(panBy(step).y - step.y) > 0.5f
     }
 
     /**
@@ -230,7 +238,7 @@ internal class WebtoonZoomController(minZoom: Float = DEFAULT_MIN_ZOOM) {
     }
 
     fun onWheelZoom(deltaY: Float) {
-        val factor = if (deltaY < 0) WHEEL_ZOOM_STEP else 1f / WHEEL_ZOOM_STEP
+        val factor = ReaderZoomMath.wheelZoomFactor(WHEEL_ZOOM_STEP, deltaY)
         zoom = ReaderZoomMath.clampZoom(zoom * factor, minZoom, MAX_ZOOM)
     }
 

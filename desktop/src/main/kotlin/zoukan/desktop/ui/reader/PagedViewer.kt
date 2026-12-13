@@ -250,13 +250,10 @@ fun PagedViewer(
                     return@onPointerEvent
                 }
                 // A tall or zoomed page scrolls first; the wheel turns the page at its edge
-                if (zoom.overflowsY || zoom.overflowsX) {
-                    val leftover = zoom.panBy(Offset(-delta.x * 80f, -delta.y * 80f))
-                    if (leftover == Offset.Zero) {
-                        lastTurn = System.currentTimeMillis()
-                        change.consume()
-                        return@onPointerEvent
-                    }
+                if (PagedWheel.pan(zoom, delta)) {
+                    lastTurn = System.currentTimeMillis()
+                    change.consume()
+                    return@onPointerEvent
                 }
                 when (PagedWheel.turn(delta.y, System.currentTimeMillis() - lastTurn)) {
                     1 -> actions.next()
@@ -489,8 +486,21 @@ internal object PagedWheel {
     /** Ctrl (Cmd on macOS) + wheel zooms instead of turning the page. */
     fun zooms(ctrl: Boolean, meta: Boolean): Boolean = ctrl || meta
 
-    /** The zoom change of one wheel step: up zooms in, down zooms out. */
-    fun zoomFactor(deltaY: Float): Float = if (deltaY < 0) 1.15f else 1 / 1.15f
+    /** The zoom change of a wheel step, scaled proportionally to [deltaY]. */
+    fun zoomFactor(deltaY: Float): Float = ReaderZoomMath.wheelZoomFactor(1.15f, deltaY)
+
+    /**
+     * Pans [zoom] along overflowing axes for wheel [delta]. Returns true when the page moved by
+     * more than half a pixel so edges stop cleanly and horizontal jitter does not turn the page.
+     */
+    fun pan(zoom: PageZoom, delta: Offset): Boolean {
+        if (!zoom.overflowsY && !zoom.overflowsX) return false
+        val step = Offset(
+            if (zoom.overflowsX) -delta.x * 80f else 0f,
+            if (zoom.overflowsY) -delta.y * 80f else 0f,
+        )
+        return (zoom.panBy(step) - step).getDistance() > 0.5f
+    }
 
     /**
      * The page turn of a wheel step: 1 for the next page, -1 for the previous one, 0 for none (a
