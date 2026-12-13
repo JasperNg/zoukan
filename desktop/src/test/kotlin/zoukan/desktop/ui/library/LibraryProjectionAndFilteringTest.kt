@@ -334,8 +334,8 @@ class LibraryProjectionAndFilteringTest {
             )
             LibraryViewProjector.project(tabsHidden).visible.map { it.id } shouldContainExactly listOf(1L, 2L, 3L)
 
-            // Deleted category or ungrouped/stale category under grouping falls back to All
-            LibraryViewProjector.project(input.copy(selectedCategory = 99L)).visible.map { it.id } shouldContainExactly listOf(1L, 2L, 3L)
+            // Deleted category or ungrouped/stale category under grouping falls back to All (input keeps unreadOnly filter -> [2L, 3L])
+            LibraryViewProjector.project(input.copy(selectedCategory = 99L)).visible.map { it.id } shouldContainExactly listOf(2L, 3L)
             LibraryViewProjector.project(
                 input.copy(
                     selectedCategory = 2L,

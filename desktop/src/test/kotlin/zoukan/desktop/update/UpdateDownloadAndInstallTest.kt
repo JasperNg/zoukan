@@ -752,6 +752,9 @@ class UpdateInstallFlowTest {
                 started.countDown()
                 release.await(10, TimeUnit.SECONDS)
             }
+
+            override fun installUpdate(file: File, prepareExit: () -> Unit, quit: () -> Unit) =
+                installUpdate(file, quit)
         }
         val before = Updates.includePrereleases().get()
         try {

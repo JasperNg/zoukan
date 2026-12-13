@@ -369,6 +369,7 @@ class DownloadPasswordDialogTest {
     fun `a secret store that refuses reading the current password keeps the dialog open and does not overwrite it`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
         UserMessages().use { messages ->
             showDialog(hasPassword = true)
+            store.attempts.set(0)
             store.refuse = true
             store.refuseReads = true
             onNodeWithTag("download-password").performTextInput("new-pass")
@@ -392,6 +393,7 @@ class DownloadPasswordDialogTest {
     fun `when hasPassword is unknown and a password exists, saving a different password asks first and read failure keeps it`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
         UserMessages().use { messages ->
             showDialog(hasPassword = null)
+            store.attempts.set(0)
             store.unloadable = true
             store.refuseReads = true
             onNodeWithTag("download-password").performTextInput("new-pass")

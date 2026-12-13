@@ -14,6 +14,7 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -201,11 +203,19 @@ class DownloadsScreenTest {
         flow.first() shouldBe true
 
         val observed = mutableListOf<Boolean>()
-        val collector = launch { flow.collect { observed += it } }
+        val firstCollected = CompletableDeferred<Unit>()
+        val secondCollected = CompletableDeferred<Unit>()
+        val collector = launch(Dispatchers.Default) {
+            flow.collect { value ->
+                observed += value
+                if (observed.size == 1) firstCollected.complete(Unit)
+                if (observed.size == 2) secondCollected.complete(Unit)
+            }
+        }
         try {
-            kotlinx.coroutines.yield()
+            withTimeout(5_000) { firstCollected.await() }
             second.state.value = Download.State.QUEUED
-            kotlinx.coroutines.yield()
+            withTimeout(5_000) { secondCollected.await() }
             observed shouldBe listOf(true, false)
         } finally {
             collector.cancel()
