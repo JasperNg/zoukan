@@ -285,14 +285,14 @@ class LibraryProjectionAndFilteringTest {
             )
             LibraryViewProjector.project(keepEmptySearch).tabs.map { it.id } shouldContainExactly listOf(0L, 1L, 2L)
 
-            // Selected category hidden by search (showEmptyCategoriesSearch = false): UI highlights All, so visible falls back to All
-            val desyncSearch = searchInput.copy(selectedCategory = 2L)
-            LibraryViewProjector.project(desyncSearch).let {
+            // Selected category hidden by search (showEmptyCategoriesSearch = false): keeps category scope instead of leaking other categories
+            val scopedSearch = searchInput.copy(selectedCategory = 2L)
+            LibraryViewProjector.project(scopedSearch).let {
                 it.tabs.map { t -> t.id } shouldContainExactly listOf(1L)
-                it.visible.map { item -> item.id } shouldContainExactly listOf(1L)
+                it.visible shouldBe emptyList()
             }
 
-            // Selected category hidden by filter also falls back to All and uses global sort rather than hidden category sort
+            // Selected category hidden by filter also keeps category scope (0 matches stays empty rather than showing other categories)
             val reverseCat2 = Category(
                 2L,
                 "Drama",
@@ -300,7 +300,7 @@ class LibraryProjectionAndFilteringTest {
                 LibrarySort(LibrarySort.Type.Alphabetical, LibrarySort.Direction.Descending).flag,
                 false,
             )
-            val desyncFilter = input.copy(
+            val scopedFilter = input.copy(
                 items = listOf(
                     entry(1, "Alpha", categories = listOf(1L), status = SManga.COMPLETED),
                     entry(2, "Bravo", categories = listOf(1L), status = SManga.COMPLETED),
@@ -315,17 +315,17 @@ class LibraryProjectionAndFilteringTest {
                     ),
                 ),
             )
-            LibraryViewProjector.project(desyncFilter).visible.map { it.id } shouldContainExactly listOf(1L, 2L)
+            LibraryViewProjector.project(scopedFilter).visible shouldBe emptyList()
 
             // When showEmptyCategoriesSearch = true, the empty selected tab stays in tabs so its list stays empty
-            val keepEmptySelected = desyncSearch.copy(
+            val keepEmptySelected = scopedSearch.copy(
                 settings = LibraryScreenModel.Settings(
                     displayPrefs = LibraryScreenModel.DisplayPrefs(showEmptyCategoriesSearch = true),
                 ),
             )
             LibraryViewProjector.project(keepEmptySelected).visible shouldBe emptyList()
 
-            // When categoryTabs = false, selectedCategory does not silently filter the hidden-tab library
+            // When categoryTabs = false, selectedCategory falls back to All and does not silently filter the hidden-tab library
             val tabsHidden = input.copy(
                 selectedCategory = 2L,
                 settings = LibraryScreenModel.Settings(
@@ -334,8 +334,24 @@ class LibraryProjectionAndFilteringTest {
             )
             LibraryViewProjector.project(tabsHidden).visible.map { it.id } shouldContainExactly listOf(1L, 2L, 3L)
 
+            // Deleted category or ungrouped/stale category under grouping falls back to All
+            LibraryViewProjector.project(input.copy(selectedCategory = 99L)).visible.map { it.id } shouldContainExactly listOf(1L, 2L, 3L)
+            LibraryViewProjector.project(
+                input.copy(
+                    selectedCategory = 2L,
+                    settings = LibraryScreenModel.Settings(sortPrefs = LibraryScreenModel.SortPrefs(group = LibraryGroup.UNGROUPED)),
+                ),
+            ).visible.map { it.id } shouldContainExactly listOf(1L, 2L, 3L)
+            // Selecting an active dynamic group tab still scopes to that group
+            LibraryViewProjector.project(
+                input.copy(
+                    selectedCategory = 10L,
+                    settings = LibraryScreenModel.Settings(sortPrefs = LibraryScreenModel.SortPrefs(group = LibraryGroup.BY_SOURCE)),
+                ),
+            ).visible.map { it.id } shouldContainExactly listOf(1L)
+
             // Clearing the search restores the selected category's filtering when its tab returns
-            LibraryViewProjector.project(desyncSearch.copy(query = "", searchResults = null)).visible.map { it.id } shouldContainExactly listOf(2L)
+            LibraryViewProjector.project(scopedSearch.copy(query = "", searchResults = null)).visible.map { it.id } shouldContainExactly listOf(2L)
         }
 
         @Test

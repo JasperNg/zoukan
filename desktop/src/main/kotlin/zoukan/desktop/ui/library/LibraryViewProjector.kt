@@ -96,7 +96,10 @@ object LibraryViewProjector {
             cachedCount(null)
         }
 
-        val activeCategory = input.selectedCategory?.takeIf { id -> input.settings.categoryTabs && tabs.any { it.id == id } }
+        val activeCategory = input.selectedCategory?.takeIf { id ->
+            input.settings.categoryTabs &&
+                if (grouped) groups.any { it.first.id == id } else input.categories.any { it.id == id }
+        }
         val selectedCategoryModel = input.categories.firstOrNull { it.id == activeCategory }.takeIf { !grouped }
         val effectiveSort = selectedCategoryModel?.takeIf { input.settings.categorized }?.sort ?: input.settings.sort
         val searchResults = activeSearchResults(input)
