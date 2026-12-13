@@ -13,11 +13,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import logcat.logcat
 import tachiyomi.core.common.preference.Preference
@@ -57,12 +62,16 @@ internal fun DownloadPasswordDialog(
     var password by remember { mutableStateOf("") }
     var repeat by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<PendingChange?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     // The OS secret store can refuse (a denied Keychain prompt, a locked keyring): the user gets a
     // toast and the dialog stays open, rather than an exception that would close the app
-    fun storeOrToast(value: String): Boolean = try {
-        cbzPassword.set(value)
+    suspend fun storeOrToast(value: String): Boolean = try {
+        withContext(Dispatchers.IO) { cbzPassword.set(value) }
         true
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Throwable) {
         // A refusal, or the native store failing to load (a LinkageError from JNA)
         if (e !is Exception && e !is LinkageError) throw e
@@ -72,18 +81,30 @@ internal fun DownloadPasswordDialog(
         false
     }
 
-    fun save() {
+    suspend fun performSave() {
         if (!storeOrToast(password)) return
         onPasswordChanged(true)
         onDismiss()
         Toasts.show(localized(DMR.strings.download_password_saved))
     }
 
-    fun remove() {
+    suspend fun performRemove() {
         if (!storeOrToast("")) return
         protectDownloads.set(false)
         onPasswordChanged(false)
         onDismiss()
+    }
+
+    fun runBusy(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                block()
+            } finally {
+                busy = false
+            }
+        }
     }
 
     when (pending) {
@@ -91,21 +112,21 @@ internal fun DownloadPasswordDialog(
             title = localized(DMR.strings.download_password),
             text = localized(DMR.strings.download_password_change_warning),
             confirmLabel = localized(MR.strings.action_save),
-            onConfirm = ::save,
+            onConfirm = { runBusy(::performSave) },
             onDismiss = { pending = null },
         )
         PendingChange.Remove -> ConfirmDestructiveDialog(
             title = localized(DMR.strings.download_password),
             text = localized(DMR.strings.download_password_change_warning),
             confirmLabel = localized(MR.strings.action_remove),
-            onConfirm = ::remove,
+            onConfirm = { runBusy(::performRemove) },
             onDismiss = { pending = null },
         )
         null -> Unit
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(localized(DMR.strings.download_password)) },
         text = {
             Column {
@@ -113,6 +134,7 @@ internal fun DownloadPasswordDialog(
                     password,
                     { password = it },
                     modifier = Modifier.fillMaxWidth().testTag("download-password"),
+                    enabled = !busy,
                     singleLine = true,
                     label = { Text(localized(MR.strings.password)) },
                     visualTransformation = PasswordVisualTransformation(),
@@ -121,6 +143,7 @@ internal fun DownloadPasswordDialog(
                     repeat,
                     { repeat = it },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("download-password-repeat"),
+                    enabled = !busy,
                     singleLine = true,
                     label = { Text(localized(DMR.strings.repeat_the_password)) },
                     visualTransformation = PasswordVisualTransformation(),
@@ -136,18 +159,20 @@ internal fun DownloadPasswordDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = password.isNotEmpty() && password == repeat, onClick = {
-                // Chapters downloaded with the current password need it: a different one asks first
-                val current = cbzPassword.get()?.concatToString()
-                if (hasPassword && current != password) pending = PendingChange.Save else save()
+            TextButton(enabled = !busy && password.isNotEmpty() && password == repeat, onClick = {
+                runBusy {
+                    // Chapters downloaded with the current password need it: a different one asks first
+                    val current = if (hasPassword) withContext(Dispatchers.IO) { cbzPassword.get()?.concatToString() } else null
+                    if (hasPassword && current != password) pending = PendingChange.Save else performSave()
+                }
             }) { Text(localized(MR.strings.action_save)) }
         },
         dismissButton = {
             Row {
                 if (hasPassword) {
-                    TextButton(onClick = { pending = PendingChange.Remove }) { Text(localized(MR.strings.action_remove)) }
+                    TextButton(enabled = !busy, onClick = { pending = PendingChange.Remove }) { Text(localized(MR.strings.action_remove)) }
                 }
-                TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) }
+                TextButton(enabled = !busy, onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) }
             }
         },
     )

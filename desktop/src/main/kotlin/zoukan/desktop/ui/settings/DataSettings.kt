@@ -38,6 +38,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -713,6 +715,9 @@ private fun StorageCloudSyncWarning() {
     )
 }
 
+/** Incremented after cache clears so [StorageUsage] refreshes disk space on IO. */
+internal val storageUsageVersion = MutableStateFlow(0)
+
 /** Android's StorageInfo: the storage location's disk, used and free. */
 @Composable
 private fun StorageUsage() {
@@ -720,8 +725,11 @@ private fun StorageUsage() {
     val folder by storage.folderPreference.collectAsState()
     // Never created here: a chosen folder that is missing is a disconnected drive (StorageUnavailableBanner)
     val root = remember(folder) { storage.root }
-    val total = remember(root) { root.totalSpace }
-    val available = remember(root) { root.usableSpace }
+    val refresh by storageUsageVersion.collectAsState()
+    val space by produceState(0L to 0L, root, refresh) {
+        value = withContext(Dispatchers.IO) { root.totalSpace to root.usableSpace }
+    }
+    val (total, available) = space
     Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.SettingsRowInset, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(root.absolutePath, style = MaterialTheme.typography.bodyMedium)
         LinearProgressIndicator(
@@ -753,6 +761,7 @@ private fun ChapterCachePreference() {
                 .onSuccess { deleted -> Toasts.show(localizedPlural(DMR.plurals.cache_cleared_files_deleted, deleted, deleted)) }
                 .onFailure { Toasts.error(localized(MR.strings.cache_delete_error), it) }
             version++
+            storageUsageVersion.update { it + 1 }
         }
     })
 }

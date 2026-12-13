@@ -73,6 +73,7 @@ import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
 import eu.kanade.tachiyomi.data.backup.create.BackupOptions
 import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -80,6 +81,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
+import logcat.logcat
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.i18n.MR
@@ -241,7 +244,22 @@ fun SettingsTab(model: SettingsScreenModel) {
     val securityPreferences = remember { Injekt.get<SecurityPreferences>() }
     val cbzPassword = remember { Injekt.get<CbzPassword>() }
     var passwordDialog by remember { mutableStateOf(false) }
-    var hasPassword by remember { mutableStateOf(cbzPassword.isSet()) }
+    var hasPassword by remember { mutableStateOf(false) }
+    LaunchedEffect(cbzPassword) {
+        hasPassword = withContext(Dispatchers.IO) {
+            try {
+                cbzPassword.isSet()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat("SettingsTab", LogPriority.WARN) { "Could not read download password state: ${e.message}" }
+                false
+            } catch (e: LinkageError) {
+                logcat("SettingsTab", LogPriority.WARN) { "Could not read download password state: ${e.message}" }
+                false
+            }
+        }
+    }
     val pages = state.pages
     val selected = state.selectedCategory.takeIf { it in pages } ?: SettingsCategory.Appearance
 

@@ -2,6 +2,9 @@ package zoukan.desktop.ui.settings
 
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -42,8 +45,10 @@ import zoukan.desktop.download.CbzPassword
 import zoukan.desktop.secrets.FileSecretStore
 import zoukan.desktop.secrets.SecretStore
 import zoukan.desktop.testing.FreshInjekt
+import zoukan.desktop.testing.UserMessages
 import zoukan.desktop.testing.fakes.MemorySecretStore
 import zoukan.desktop.ui.common.LazyColumn
+import zoukan.desktop.ui.e2eEffectContext
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.download_password_change_warning
 import zoukan.i18n.desktop.license_apache_2
@@ -52,6 +57,10 @@ import zoukan.i18n.desktop.licenses_notice
 import zoukan.i18n.desktop.passwords_do_not_match
 import zoukan.i18n.desktop.source_code
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalTestApi::class, ForTestsOnly::class)
 class DownloadPasswordDialogTest {
@@ -69,10 +78,24 @@ class DownloadPasswordDialogTest {
 
         /** Fail as the native store does when its library cannot load, instead of refusing. */
         var unloadable = false
+        val reads = AtomicInteger()
+        val attempts = AtomicInteger()
+        val callThreads = ConcurrentLinkedQueue<Thread>()
+        var gate: CountDownLatch? = null
 
         private fun fail() {
+            attempts.incrementAndGet()
+            callThreads.add(Thread.currentThread())
+            gate?.await(5, TimeUnit.SECONDS)
             if (unloadable) throw UnsatisfiedLinkError("no Security framework")
             check(!refuse) { "denied" }
+        }
+
+        override fun get(key: String): String? {
+            reads.incrementAndGet()
+            callThreads.add(Thread.currentThread())
+            gate?.await(5, TimeUnit.SECONDS)
+            return inner.get(key)
         }
 
         override fun set(key: String, value: String) {
@@ -136,11 +159,12 @@ class DownloadPasswordDialogTest {
     }
 
     @Test
-    fun `removing the download password after confirming deletes it`() = runDesktopComposeUiTest {
+    fun `removing the download password after confirming deletes it`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
         showDialog()
         onNodeWithText(localized(MR.strings.action_remove)).performClick()
         waitForIdle()
         lastButton(localized(MR.strings.action_remove)).performClick()
+        waitUntil(timeoutMillis = 5_000) { !password.isSet() }
         waitForIdle()
 
         password.isSet() shouldBe false
@@ -148,7 +172,7 @@ class DownloadPasswordDialogTest {
     }
 
     @Test
-    fun `a new download password must be typed twice`() = runDesktopComposeUiTest {
+    fun `a new download password must be typed twice`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
         showDialog()
         onNodeWithTag("download-password").performTextInput("new-pass")
         onNodeWithText(localized(MR.strings.action_save)).assertIsNotEnabled()
@@ -162,61 +186,115 @@ class DownloadPasswordDialogTest {
 
         // Changing a password that is set asks first; nothing is stored until it is confirmed
         onNodeWithText(localized(MR.strings.action_save)).performClick()
-        waitForIdle()
+        waitUntil(timeoutMillis = 5_000) {
+            onAllNodesWithText(localized(DMR.strings.download_password_change_warning)).fetchSemanticsNodes().isNotEmpty()
+        }
         warningShown()
         password.get()?.concatToString() shouldBe "old-pass"
 
         lastButton(localized(MR.strings.action_save)).performClick()
+        waitUntil(timeoutMillis = 5_000) { password.get()?.concatToString() == "new-pass" }
         waitForIdle()
         password.get()?.concatToString() shouldBe "new-pass"
     }
 
     @Test
-    fun `a secret store that refuses the new password keeps the old one and the dialog open`() = runDesktopComposeUiTest {
-        showDialog()
-        store.refuse = true
-        onNodeWithTag("download-password").performTextInput("new-pass")
-        onNodeWithTag("download-password-repeat").performTextInput("new-pass")
-        onNodeWithText(localized(MR.strings.action_save)).performClick()
-        waitForIdle()
-        // Must not throw out of the click: on the window, that would close the app
-        lastButton(localized(MR.strings.action_save)).performClick()
-        waitForIdle()
+    fun `a secret store that refuses the new password keeps the old one and the dialog open`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+        UserMessages().use { messages ->
+            showDialog()
+            store.refuse = true
+            onNodeWithTag("download-password").performTextInput("new-pass")
+            onNodeWithTag("download-password-repeat").performTextInput("new-pass")
+            onNodeWithText(localized(MR.strings.action_save)).performClick()
+            waitUntil(timeoutMillis = 5_000) {
+                onAllNodesWithText(localized(DMR.strings.download_password_change_warning)).fetchSemanticsNodes().isNotEmpty()
+            }
+            // Must not throw out of the click: on the window, that would close the app
+            lastButton(localized(MR.strings.action_save)).performClick()
+            waitUntil(timeoutMillis = 5_000) {
+                messages.toasts.isNotEmpty() &&
+                    onNodeWithTag("download-password").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Disabled) == null
+            }
 
-        store.refuse = false
-        password.get()?.concatToString() shouldBe "old-pass"
-        dismissed shouldBe false
-        changed shouldBe null
+            store.refuse = false
+            password.get()?.concatToString() shouldBe "old-pass"
+            dismissed shouldBe false
+            changed shouldBe null
+        }
     }
 
     @Test
-    fun `a secret store that refuses the removal keeps the password and the protection`() = runDesktopComposeUiTest {
-        showDialog()
-        store.refuse = true
-        onNodeWithText(localized(MR.strings.action_remove)).performClick()
-        waitForIdle()
-        lastButton(localized(MR.strings.action_remove)).performClick()
-        waitForIdle()
+    fun `a secret store that refuses the removal keeps the password and the protection`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+        UserMessages().use { messages ->
+            showDialog()
+            store.refuse = true
+            onNodeWithText(localized(MR.strings.action_remove)).performClick()
+            waitForIdle()
+            lastButton(localized(MR.strings.action_remove)).performClick()
+            waitUntil(timeoutMillis = 5_000) {
+                messages.toasts.isNotEmpty() &&
+                    onNodeWithTag("download-password").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Disabled) == null
+            }
 
-        store.refuse = false
-        password.get()?.concatToString() shouldBe "old-pass"
-        security.passwordProtectDownloads().get() shouldBe true
-        dismissed shouldBe false
-        changed shouldBe null
+            store.refuse = false
+            password.get()?.concatToString() shouldBe "old-pass"
+            security.passwordProtectDownloads().get() shouldBe true
+            dismissed shouldBe false
+            changed shouldBe null
+        }
     }
 
     @Test
-    fun `a secret store whose native library cannot load keeps the password and the dialog`() = runDesktopComposeUiTest {
+    fun `a secret store whose native library cannot load keeps the password and the dialog`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
+        UserMessages().use { messages ->
+            showDialog()
+            store.unloadable = true
+            onNodeWithText(localized(MR.strings.action_remove)).performClick()
+            waitForIdle()
+            lastButton(localized(MR.strings.action_remove)).performClick()
+            waitUntil(timeoutMillis = 5_000) {
+                messages.toasts.isNotEmpty() &&
+                    onNodeWithTag("download-password").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Disabled) == null
+            }
+
+            store.unloadable = false
+            password.get()?.concatToString() shouldBe "old-pass"
+            dismissed shouldBe false
+        }
+    }
+
+    @Test
+    fun `secret store calls run off the UI thread and double-clicks while busy only run once`() = runDesktopComposeUiTest(effectContext = e2eEffectContext()) {
         showDialog()
-        store.unloadable = true
-        onNodeWithText(localized(MR.strings.action_remove)).performClick()
-        waitForIdle()
-        lastButton(localized(MR.strings.action_remove)).performClick()
+        onNodeWithTag("download-password").performTextInput("old-pass")
+        onNodeWithTag("download-password-repeat").performTextInput("old-pass")
         waitForIdle()
 
-        store.unloadable = false
-        password.get()?.concatToString() shouldBe "old-pass"
-        dismissed shouldBe false
+        var uiThread: Thread? = null
+        val gate = CountDownLatch(1)
+        store.gate = gate
+        store.callThreads.clear()
+        store.reads.set(0)
+        store.attempts.set(0)
+
+        val saveAction = onNodeWithText(localized(MR.strings.action_save))
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        try {
+            runOnUiThread {
+                uiThread = Thread.currentThread()
+                saveAction()
+                saveAction()
+            }
+            // submitSave() reads the stored password on Dispatchers.IO before writing, so get() hits the gate first
+            waitUntil(timeoutMillis = 5_000) { store.reads.get() >= 1 }
+        } finally {
+            gate.countDown()
+        }
+        waitUntil(timeoutMillis = 5_000) { dismissed }
+
+        store.reads.get() shouldBe 1
+        store.attempts.get() shouldBe 1
+        store.callThreads.all { it !== uiThread } shouldBe true
     }
 }
 

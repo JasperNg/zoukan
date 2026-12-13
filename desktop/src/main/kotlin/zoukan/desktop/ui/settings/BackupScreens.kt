@@ -24,7 +24,9 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,20 +112,30 @@ object CreateBackupScreen : Screen {
         val window = LocalWindow.current?.window
         val model = rememberScreenModel { CreateBackupScreenModel() }
         val state by model.state.collectAsState()
+        val scope = rememberCoroutineScope()
+        var picking by remember { mutableStateOf(false) }
 
         Column(Modifier.fillMaxSize()) {
             ScreenHeader(localized(MR.strings.pref_create_backup))
             ColumnWithAction(
                 actionLabel = localized(MR.strings.action_create),
-                actionEnabled = state.options.canCreate(),
+                actionEnabled = state.options.canCreate() && !picking,
                 actionTag = "create-backup-action",
                 onClickAction = {
+                    if (picking) return@ColumnWithAction
                     if (backupStatusFlow.value == null) {
-                        // Android's CreateDocument picker, with the backup's file name filled in
-                        val file = chooseBackupFile(window)
-                        if (file != null) {
-                            model.createBackup(file)
-                            navigator.pop()
+                        picking = true
+                        scope.launch {
+                            try {
+                                // Android's CreateDocument picker, with the backup's file name filled in
+                                val file = chooseBackupFile(window)
+                                if (file != null) {
+                                    model.createBackup(file)
+                                    navigator.pop()
+                                }
+                            } finally {
+                                picking = false
+                            }
                         }
                     } else {
                         Toasts.show(localized(MR.strings.backup_in_progress))
@@ -198,10 +210,15 @@ data class RestoreBackupScreen(private val path: String) : Screen {
         val navigator = LocalNavigator.currentOrThrow
         // Read only: the file's name and modification time
         val file = remember(path) { File(path) }
-        val modified = remember(file) {
-            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
-                .withZone(ZoneId.systemDefault())
-                .format(Instant.ofEpochMilli(file.lastModified()))
+        val modified by produceState<String?>(null, file) {
+            val timestamp = withContext(Dispatchers.IO) { file.lastModified() }
+            value = if (timestamp > 0L) {
+                DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
+                    .withZone(ZoneId.systemDefault())
+                    .format(Instant.ofEpochMilli(timestamp))
+            } else {
+                ""
+            }
         }
         val model = rememberScreenModel { RestoreBackupScreenModel(File(path)) }
         val state by model.state.collectAsState()
@@ -224,7 +241,7 @@ data class RestoreBackupScreen(private val path: String) : Screen {
                 item {
                     SectionCard {
                         Text(
-                            text = localized(DMR.strings.backup_file_and_date, file.name, modified),
+                            text = if (modified.isNullOrEmpty()) file.name else localized(DMR.strings.backup_file_and_date, file.name, modified),
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
@@ -475,13 +492,14 @@ private data class InvalidRestore(
 )
 
 /** Asks where to save a backup, in the backup folder with the default name; null when cancelled. */
-private fun chooseBackupFile(window: java.awt.Window?, dirs: ZoukanDirs = Injekt.get()): File? {
+private suspend fun chooseBackupFile(window: java.awt.Window?, dirs: ZoukanDirs = Injekt.get()): File? {
+    val directory = withContext(Dispatchers.IO) { dirs.backups.apply { mkdirs() } }
     val picked = SystemEffects.current.pickFile(
         FileRequest(
             window,
             localized(MR.strings.pref_create_backup),
             save = true,
-            directory = dirs.backups.apply { mkdirs() },
+            directory = directory,
             fileName = DesktopBackups.defaultFileName(),
         ),
     ) ?: return null

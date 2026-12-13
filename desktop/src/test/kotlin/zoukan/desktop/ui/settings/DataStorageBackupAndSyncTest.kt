@@ -49,6 +49,7 @@ import tachiyomi.data.GetSourceIdsWithNonLibraryManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_cancel
+import tachiyomi.i18n.action_create
 import tachiyomi.i18n.action_delete
 import tachiyomi.i18n.action_ok
 import tachiyomi.i18n.action_reset
@@ -406,6 +407,26 @@ class BackupButtonsTest {
         waitForIdle()
 
         lookupCalls.get() shouldBe 1
+        picks.get() shouldBe 1
+    }
+
+    @Test
+    fun `two clicks on Create backup before picking finishes open one picker`() = runDesktopComposeUiTest {
+        val dirs = ZoukanDirs(temp)
+        Injekt.addSingleton(dirs)
+        SystemEffects.current = effects
+        setContent { Navigator(CreateBackupScreen) }
+
+        val click = onNodeWithText(localized(MR.strings.action_create))
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        runOnUiThread {
+            click()
+            click()
+        }
+        Await.until("the save picker to be asked for") { picks.get() > 0 }
+        waitForIdle()
+
+        dirs.backups.isDirectory shouldBe true
         picks.get() shouldBe 1
     }
 }
