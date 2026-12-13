@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.runDesktopComposeUiTest
+import app.cash.sqldelight.db.SqlDriver
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
@@ -20,7 +21,15 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotBeBlank
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
@@ -30,6 +39,7 @@ import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.MethodSource
 import tachiyomi.core.common.preference.PreferenceStore
+import tachiyomi.data.DatabaseHandler
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_download
 import tachiyomi.i18n.action_install
@@ -39,14 +49,19 @@ import uy.kohesive.injekt.api.addSingleton
 import uy.kohesive.injekt.api.get
 import zoukan.desktop.Platform
 import zoukan.desktop.ZoukanDirs
+import zoukan.desktop.app.AppScope
 import zoukan.desktop.app.AppVersion
 import zoukan.desktop.app.FileRequest
+import zoukan.desktop.app.ServiceScope
 import zoukan.desktop.app.SystemEffects
 import zoukan.desktop.app.Version
 import zoukan.desktop.compat.localized
+import zoukan.desktop.download.DownloadManager
 import zoukan.desktop.e2e.FixtureFailure
 import zoukan.desktop.e2e.FixtureReleases
 import zoukan.desktop.e2e.FixtureServer
+import zoukan.desktop.library.BackgroundJobs
+import zoukan.desktop.library.LibraryUpdater
 import zoukan.desktop.secrets.SecretStore
 import zoukan.desktop.testing.Await
 import zoukan.desktop.testing.FileSystemSandbox
@@ -57,6 +72,7 @@ import zoukan.desktop.testing.fakes.MemorySecretStore
 import zoukan.desktop.testkit.TestPreferenceStore
 import zoukan.desktop.ui.common.LazyColumn
 import zoukan.desktop.ui.settings.aboutSettings
+import zoukan.desktop.ui.settings.exitForUpdate
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.could_not_use_the_secret_store
 import zoukan.i18n.desktop.include_test_releases
@@ -70,7 +86,11 @@ import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import javax.swing.SwingUtilities
 
 /**
  * An update's download and checks offline (Updates.downloadVerified): the release list, the
@@ -597,6 +617,126 @@ class UpdateInstallFlowTest {
         Updates.lastCheck().get() shouldBe 0L
     }
 
+    @Test
+    fun `clicking install runs off the EDT, hides the button while installing, and ignores concurrent installs`() {
+        val key = TestReleaseKey()
+        val next = Version(AppVersion.version.parts.mapIndexed { i, part -> if (i == 0) part + 3 else 0 }).toString()
+        val name = "Zoukan-$next.msi"
+        val installer = ByteArray(64_000) { (it % 233).toByte() }
+        releases.publish(
+            releases.release(
+                AppVersion.TAG_PREFIX + next,
+                "Zoukan $next",
+                "Notes",
+                assets = listOf(
+                    FixtureReleases.Asset(name, installer),
+                    FixtureReleases.Asset("$name.sig", key.sign(name, installer), sha256 = null),
+                ),
+            ),
+        )
+        Updates.checkerForTests = UpdateChecker(releases.client(OkHttpClient()), Injekt.get(), platform = Platform.WINDOWS)
+        Updates.releaseSignatureForTests = key.verifier
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val calls = AtomicInteger(0)
+        val ranOnEdt = AtomicBoolean(true)
+        SystemEffects.current = object : SystemEffects by RecordingEffects() {
+            override fun installUpdate(file: File, quit: () -> Unit) {
+                ranOnEdt.set(SwingUtilities.isEventDispatchThread())
+                calls.incrementAndGet()
+                started.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+        }
+        val before = Updates.includePrereleases().get()
+        try {
+            Updates.includePrereleases().set(false)
+            runDesktopComposeUiTest {
+                setContent { LazyColumn(Modifier.testTag("about-list")) { aboutSettings() } }
+                val list = onNodeWithTag("about-list")
+
+                list.performScrollToNode(hasText(localized(MR.strings.check_for_updates)))
+                onNodeWithText(localized(MR.strings.check_for_updates)).performClick()
+                Await.until("update check result") {
+                    (Updates.state.value as? UpdateStates.State.Result)?.result is UpdateChecker.Result.Available
+                }
+                waitForIdle()
+
+                onAllNodes(hasText(localized(MR.strings.action_download)) and hasClickAction()).onFirst().performClick()
+                Await.until("update download completion") { Updates.state.value is UpdateStates.State.Downloaded }
+                waitForIdle()
+
+                onAllNodes(hasText(localized(MR.strings.action_install)) and hasClickAction()).onFirst().performClick()
+                started.await(10, TimeUnit.SECONDS) shouldBe true
+                ranOnEdt.get() shouldBe false
+                waitForIdle()
+                onAllNodes(hasText(localized(MR.strings.action_install))).fetchSemanticsNodes().shouldBeEmpty()
+
+                release.countDown()
+                Await.until("install button restored after install returns") {
+                    onAllNodes(hasText(localized(MR.strings.action_install))).fetchSemanticsNodes().isNotEmpty()
+                }
+                calls.get() shouldBe 1
+            }
+        } finally {
+            release.countDown()
+            Updates.includePrereleases().set(before)
+            // Leave Updates.state out of Downloaded for subsequent tests
+            releases.publish()
+            runBlocking { Updates.check(manual = true) }
+        }
+    }
+
+    @Test
+    fun `exitForUpdate runs shutdown, browser cleanup, profile cleanup, and exit without deadlocking on ServiceScope`() = runBlocking<Unit> {
+        val jobs = mockk<BackgroundJobs>(relaxed = true)
+        val updater = mockk<LibraryUpdater>(relaxed = true)
+        val downloads = mockk<DownloadManager>(relaxed = true)
+        val handler = mockk<DatabaseHandler> {
+            coEvery { await<Unit>(any(), any()) } returns Unit
+        }
+        val driver = mockk<SqlDriver>(relaxed = true)
+        Injekt.addSingleton(jobs)
+        Injekt.addSingleton(updater)
+        Injekt.addSingleton(downloads)
+        Injekt.addSingleton(handler)
+        Injekt.addSingleton(driver)
+
+        val order = ConcurrentLinkedQueue<String>()
+        val done = CountDownLatch(1)
+        SystemEffects.current = object : SystemEffects by RecordingEffects() {
+            override fun exit(code: Int) {
+                order += "exit:$code"
+                done.countDown()
+            }
+        }
+        // An active AppScope child simulating unrelated work; ServiceScope must not deadlock AppShutdown
+        val appWork = AppScope.launch(Dispatchers.IO) {
+            order += "app-work"
+        }
+        appWork.join()
+
+        ServiceScope.launch(Dispatchers.IO) {
+            exitForUpdate(
+                code = 0,
+                disposeBrowsers = { order += "disposeBrowsers" },
+                cleanProfile = { order += "cleanProfile" },
+            )
+        }
+
+        withTimeout(10_000) {
+            Await.untilSuspending("exitForUpdate to finish") { done.count == 0L }
+        }
+        verify {
+            jobs.stop()
+            updater.cancel()
+            downloads.pause()
+            driver.close()
+        }
+        coVerify { handler.await<Any>(any(), any()) }
+        order.toList().takeLast(3) shouldBe listOf("disposeBrowsers", "cleanProfile", "exit:0")
+    }
+
     private class RecordingEffects : SystemEffects {
         val installed = ConcurrentLinkedQueue<File>()
         val other = ConcurrentLinkedQueue<String>()
@@ -628,6 +768,9 @@ class UpdateInstallFlowTest {
 }
 
 class UpdatesInstallTest {
+    @TempDir
+    lateinit var temp: File
+
     @Test
     fun `the installer tool is started by its full system path`() {
         val file = File("Zoukan-1.2.0.msi")
@@ -635,5 +778,59 @@ class UpdatesInstallTest {
             File("C:\\Windows", "System32\\msiexec.exe").path
         Updates.installerCommand(Platform.MACOS, file)!!.first() shouldBe "/usr/bin/open"
         Updates.installerCommand(Platform.LINUX, file) shouldBe null
+    }
+
+    @Test
+    fun `Updates install ignores a concurrent call while one is in progress and resets installing afterwards`() {
+        val key = TestReleaseKey()
+        val name = "Zoukan-1.2.0.msi"
+        val installer = ByteArray(1024) { it.toByte() }
+        val file = File(temp, name).apply { writeBytes(installer) }
+        File(temp, "$name.sig").writeBytes(key.sign(name, installer))
+        Updates.releaseSignatureForTests = key.verifier
+        val inLaunch = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val launches = AtomicInteger(0)
+        val quits = AtomicInteger(0)
+        try {
+            val first = kotlin.concurrent.thread {
+                Updates.install(
+                    file = file,
+                    platform = Platform.WINDOWS,
+                    launch = {
+                        launches.incrementAndGet()
+                        inLaunch.countDown()
+                        release.await(10, TimeUnit.SECONDS)
+                    },
+                    quit = { quits.incrementAndGet() },
+                )
+            }
+            inLaunch.await(10, TimeUnit.SECONDS) shouldBe true
+            Updates.installing.value shouldBe true
+
+            // Second concurrent call returns immediately without launching or quitting
+            Updates.install(
+                file = file,
+                platform = Platform.WINDOWS,
+                launch = { launches.incrementAndGet() },
+                quit = { quits.incrementAndGet() },
+            )
+            launches.get() shouldBe 1
+            quits.get() shouldBe 0
+
+            release.countDown()
+            first.join(10_000)
+            Updates.installing.value shouldBe false
+            launches.get() shouldBe 1
+            quits.get() shouldBe 1
+        } finally {
+            release.countDown()
+            Updates.releaseSignatureForTests = null
+        }
+
+        // Rejected installer also resets installing to false
+        val bad = File(temp, "bad.msi").apply { writeText("bad") }
+        shouldThrow<IOException> { Updates.install(bad) {} }
+        Updates.installing.value shouldBe false
     }
 }

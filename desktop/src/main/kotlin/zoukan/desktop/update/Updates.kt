@@ -4,7 +4,9 @@ import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import logcat.LogPriority
@@ -142,6 +144,11 @@ object Updates {
 
     val state: StateFlow<UpdateStates.State> get() = states.state
 
+    private val _installing = MutableStateFlow(false)
+
+    /** Whether an update installer is currently being verified or launched. */
+    val installing: StateFlow<Boolean> = _installing.asStateFlow()
+
     private val store get() = Injekt.get<PreferenceStore>()
 
     /** Check for updates once a day while the app runs. */
@@ -199,29 +206,42 @@ object Updates {
      * starting it ([quit]); on macOS the disk image opens for Zoukan to be dragged to Applications.
      * Throws when the installer is not signed by this app's publisher (see [InstallerSignature]).
      */
-    fun install(file: File, quit: () -> Unit) {
-        // Again, right before it runs: the file sat in a folder other programs can write to.
-        // Check and run one private copy, so the file cannot be swapped between the check and the run.
-        // The copy stays for the installer to read after Zoukan quits; the next download's cleanup removes it.
-        val sigFile = File(file.parentFile, file.name + ".sig")
-        val folder = Files.createTempDirectory(file.absoluteFile.parentFile.toPath(), "run", *privateDirAttributes())
-        val copy = File(folder.toFile(), file.name)
+    fun install(file: File, quit: () -> Unit) =
+        install(file, Platform.current, { ProcessBuilder(it).start() }, quit)
 
-        // Not kept: the same file would be rejected at every click, with no way to get another
-        fun reject(reason: String): Nothing {
-            discardRejected(folder, file, sigFile)
-            states.installRejected(file, reason)
-            throw IOException(reason)
-        }
+    internal fun install(
+        file: File,
+        platform: Platform = Platform.current,
+        launch: (List<String>) -> Unit = { ProcessBuilder(it).start() },
+        quit: () -> Unit,
+    ) {
+        if (!_installing.compareAndSet(false, true)) return
         try {
-            Files.copy(file.toPath(), copy.toPath())
-        } catch (e: IOException) {
-            reject("The downloaded update could not be read (${e.message}). It was not opened.")
+            // Again, right before it runs: the file sat in a folder other programs can write to.
+            // Check and run one private copy, so the file cannot be swapped between the check and the run.
+            // The copy stays for the installer to read after Zoukan quits; the next download's cleanup removes it.
+            val sigFile = File(file.parentFile, file.name + ".sig")
+            val folder = Files.createTempDirectory(file.absoluteFile.parentFile.toPath(), "run", *privateDirAttributes())
+            val copy = File(folder.toFile(), file.name)
+
+            // Not kept: the same file would be rejected at every click, with no way to get another
+            fun reject(reason: String): Nothing {
+                discardRejected(folder, file, sigFile)
+                states.installRejected(file, reason)
+                throw IOException(reason)
+            }
+            try {
+                Files.copy(file.toPath(), copy.toPath())
+            } catch (e: IOException) {
+                reject("The downloaded update could not be read (${e.message}). It was not opened.")
+            }
+            (releaseSignature.verify(copy, sigFile) as? InstallerSignature.Verdict.Rejected)?.let { reject(it.reason) }
+            (signature.verify(copy) as? InstallerSignature.Verdict.Rejected)?.let { reject(it.reason) }
+            installerCommand(platform, copy)?.let(launch)
+            if (platform == Platform.WINDOWS) quit()
+        } finally {
+            _installing.value = false
         }
-        (releaseSignature.verify(copy, sigFile) as? InstallerSignature.Verdict.Rejected)?.let { reject(it.reason) }
-        (signature.verify(copy) as? InstallerSignature.Verdict.Rejected)?.let { reject(it.reason) }
-        installerCommand(Platform.current, copy)?.let { ProcessBuilder(it).start() }
-        if (Platform.current == Platform.WINDOWS) quit()
     }
 
     /**

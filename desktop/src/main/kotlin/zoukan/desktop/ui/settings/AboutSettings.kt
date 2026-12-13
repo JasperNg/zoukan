@@ -24,6 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import eu.kanade.tachiyomi.AppInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_close
@@ -35,10 +37,14 @@ import tachiyomi.i18n.kmk.release_page
 import tachiyomi.i18n.licenses
 import tachiyomi.i18n.pref_category_about
 import tachiyomi.i18n.whats_new
+import xyz.nulldev.androidcompat.util.rethrowIfFatal
+import xyz.nulldev.androidcompat.webkit.KcefWebViewProvider
 import zoukan.desktop.Platform
 import zoukan.desktop.app.AppScope
+import zoukan.desktop.app.AppShutdown
 import zoukan.desktop.app.AppVersion
 import zoukan.desktop.app.CrashReporter
+import zoukan.desktop.app.ServiceScope
 import zoukan.desktop.app.SystemEffects
 import zoukan.desktop.app.Toasts
 import zoukan.desktop.browser.BrowserWindow
@@ -188,6 +194,9 @@ private fun LicensesDialog(onDismiss: () -> Unit) {
 @Composable
 private fun UpdateRow() {
     val state by Updates.state.collectAsState()
+    val updatesInstalling by Updates.installing.collectAsState()
+    var installStarting by remember { mutableStateOf(false) }
+    val installing = installStarting || updatesInstalling
     val subtitle = when (val s = state) {
         UpdateStates.State.Idle -> localized(DMR.strings.releases_from_github_com, AppVersion.releaseRepo)
         UpdateStates.State.Checking -> localized(DMR.strings.checking)
@@ -220,7 +229,7 @@ private fun UpdateRow() {
     SettingRow(
         localized(MR.strings.check_for_updates),
         subtitle,
-        enabled = state !is UpdateStates.State.Checking && state !is UpdateStates.State.Downloading,
+        enabled = state !is UpdateStates.State.Checking && state !is UpdateStates.State.Downloading && !installing,
         onClick = { AppScope.launch { Updates.check(manual = true) } },
     ) {
         when (val s = state) {
@@ -243,10 +252,27 @@ private fun UpdateRow() {
                     TextButton(onClick = { browse(release.pageUrl) }) { Text(localized(KMR.strings.release_page)) }
                 }
             }
-            is UpdateStates.State.Downloaded -> TextButton(onClick = {
-                runCatching { SystemEffects.current.installUpdate(s.file) { exitApp(0) } }
-                    .onFailure { Toasts.error(localized(DMR.strings.could_not_open_the_installer), it) }
-            }) { Text(localized(MR.strings.action_install)) }
+            is UpdateStates.State.Downloaded -> if (installing) {
+                CircularProgressIndicator(Modifier.size(24.dp))
+            } else {
+                TextButton(onClick = {
+                    if (installStarting || Updates.installing.value) return@TextButton
+                    installStarting = true
+                    // Off-EDT on ServiceScope (not AppScope, so AppShutdown.runForApp on Windows does not deadlock waiting for itself)
+                    ServiceScope.launch(Dispatchers.IO) {
+                        try {
+                            SystemEffects.current.installUpdate(s.file) { exitApp(0) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            e.rethrowIfFatal()
+                            Toasts.error(localized(DMR.strings.could_not_open_the_installer), e)
+                        } finally {
+                            installStarting = false
+                        }
+                    }
+                }) { Text(localized(MR.strings.action_install)) }
+            }
             else -> Unit
         }
     }
@@ -256,12 +282,32 @@ private fun browse(url: String) {
     runCatching { zoukan.desktop.app.ExternalLinks.browse(url) }.onFailure { Toasts.error(localized(DMR.strings.could_not_open_the_page), it) }
 }
 
+private fun exitApp(code: Int) = exitForUpdate(code)
+
 /**
- * Exits for the update install: the built-in browser windows are disposed and the browser's
- * profile is cleaned, in the same order as at any quit (see main).
+ * Exits for the update install on Windows: stops background work and checkpoints the database
+ * before disposing browser windows and cleaning the browser profile, in the same order as at any
+ * quit (see main). Must not be called from a coroutine on [AppScope], which [AppShutdown.runForApp]
+ * waits for.
  */
-private fun exitApp(code: Int) {
-    runCatching { BrowserWindow.disposeAllForQuit() }
-    JcefRuntime.cleanProfileAtQuit()
-    SystemEffects.current.exit(code)
+internal fun exitForUpdate(
+    code: Int,
+    runShutdown: () -> Unit = { AppShutdown.runForApp(AppScope) },
+    disposeBrowsers: () -> Unit = {
+        runCatching { BrowserWindow.disposeAllForQuit() }
+        runCatching {
+            if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+                KcefWebViewProvider.disposePending()
+            } else {
+                javax.swing.SwingUtilities.invokeAndWait { KcefWebViewProvider.disposePending() }
+            }
+        }
+    },
+    cleanProfile: () -> Unit = { runCatching { JcefRuntime.cleanProfileAtQuit() } },
+    exit: (Int) -> Unit = SystemEffects.current::exit,
+) {
+    runShutdown()
+    disposeBrowsers()
+    cleanProfile()
+    exit(code)
 }
