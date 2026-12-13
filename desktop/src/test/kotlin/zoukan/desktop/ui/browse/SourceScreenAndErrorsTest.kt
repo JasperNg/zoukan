@@ -677,4 +677,54 @@ class SourceOpenWebsiteTest {
             collectorScope.cancel()
         }
     }
+
+    @Test
+    fun `openWebsite holds guard until reload dispatch completes so prior job cannot clear a later open`() {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val popularCalls = AtomicInteger(0)
+        val openCount = AtomicInteger(0)
+        val firstWindowClosed = CountDownLatch(1)
+        val secondWindowRelease = CountDownLatch(1)
+        val model = createModel(httpSource(id = 82L, onPopular = { popularCalls.incrementAndGet() }), appScope) { _, _ ->
+            val count = openCount.incrementAndGet()
+            if (count == 1) {
+                firstWindowClosed.countDown()
+            } else if (count == 2) {
+                secondWindowRelease.await(5, TimeUnit.SECONDS)
+            }
+            true
+        }
+        Await.until("initial load") { popularCalls.get() == 1 }
+
+        val mainBlocked = CountDownLatch(1)
+        val releaseMain = CountDownLatch(1)
+        val blockerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        blockerScope.launch {
+            mainBlocked.countDown()
+            releaseMain.await(5, TimeUnit.SECONDS)
+        }
+        try {
+            mainBlocked.await(5, TimeUnit.SECONDS) shouldBe true
+            model.openWebsite()
+            firstWindowClosed.await(5, TimeUnit.SECONDS) shouldBe true
+
+            // While first job is waiting on Main to dispatch reload, a second click must still be guarded
+            model.openWebsite()
+            runBlocking { delay(50) }
+            openCount.get() shouldBe 1
+
+            releaseMain.countDown()
+            Await.until("first reload completed") { popularCalls.get() == 2 }
+
+            // Once first job finishes completely, a second openWebsite runs cleanly
+            model.openWebsite()
+            Await.until("second window opened") { openCount.get() == 2 }
+            secondWindowRelease.countDown()
+            Await.until("second reload completed") { popularCalls.get() == 3 }
+        } finally {
+            releaseMain.countDown()
+            secondWindowRelease.countDown()
+            blockerScope.cancel()
+        }
+    }
 }

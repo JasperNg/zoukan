@@ -204,7 +204,7 @@ class GlobalSearchScreenModel(
 
     private val permits = Semaphore(5)
     private val searchJobs = ConcurrentHashMap<Long, Job>()
-    private val openingWebsites = ConcurrentHashMap.newKeySet<Long>()
+    private val openingWebsites = ConcurrentHashMap<Long, Job>()
 
     @Volatile
     private var disposed = false
@@ -256,25 +256,21 @@ class GlobalSearchScreenModel(
     fun openWebsite(source: HttpSource) {
         val url = source.baseUrl.takeIf { it.isNotBlank() }
             ?: return Toasts.show(localized(DMR.strings.this_source_has_no_website))
-        if (!openingWebsites.add(source.id)) return
-        if (!isBrowserStarted()) Toasts.show(localized(DMR.strings.opening))
-        val browserJob = appScope.launch(Dispatchers.IO) {
-            try {
-                val opened = try {
-                    openSiteWindow(url, localized(DMR.strings.sign_in_or_pass_the_sites))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    e.rethrowIfFatal()
-                    logcat(LogPriority.ERROR, e) { "Could not open the built-in browser" }
-                    false
-                }
-                if (!opened) {
-                    Toasts.show(localized(DMR.strings.the_built_in_browser_could_not))
-                    return@launch
-                }
-            } finally {
-                openingWebsites.remove(source.id)
+        if (openingWebsites.containsKey(source.id)) return
+        lateinit var browserJob: Job
+        browserJob = appScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val opened = try {
+                openSiteWindow(url, localized(DMR.strings.sign_in_or_pass_the_sites))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                e.rethrowIfFatal()
+                logcat(LogPriority.ERROR, e) { "Could not open the built-in browser" }
+                false
+            }
+            if (!opened) {
+                Toasts.show(localized(DMR.strings.the_built_in_browser_could_not))
+                return@launch
             }
             if (!disposed && screenModelScope.isActive) {
                 withContext(Dispatchers.Main) {
@@ -282,7 +278,13 @@ class GlobalSearchScreenModel(
                 }
             }
         }
-        browserJob.invokeOnCompletion { openingWebsites.remove(source.id) }
+        if (openingWebsites.putIfAbsent(source.id, browserJob) != null) {
+            browserJob.cancel()
+            return
+        }
+        browserJob.invokeOnCompletion { openingWebsites.remove(source.id, browserJob) }
+        if (!isBrowserStarted()) Toasts.show(localized(DMR.strings.opening))
+        browserJob.start()
     }
 
     /** Searches the sources the filter adds; results already in stay, as on Android */

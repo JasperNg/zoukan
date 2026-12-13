@@ -14,6 +14,7 @@ import exh.metadata.metadata.RaisedSearchMetadata
 import exh.source.getMainSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.update
@@ -49,7 +50,7 @@ import zoukan.i18n.desktop.opening
 import zoukan.i18n.desktop.sign_in_or_pass_the_sites
 import zoukan.i18n.desktop.the_built_in_browser_could_not
 import zoukan.i18n.desktop.this_source_has_no_website
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class SourceScreenModel(
     sourceId: Long,
@@ -140,7 +141,7 @@ class SourceScreenModel(
     val hasFilters: Boolean = filters.isNotEmpty()
 
     private var job: Job? = null
-    private val openingWebsite = AtomicBoolean(false)
+    private val openingWebsite = AtomicReference<Job?>(null)
 
     @Volatile
     private var disposed = false
@@ -296,25 +297,21 @@ class SourceScreenModel(
     fun openWebsite() {
         val url = (source as? HttpSource)?.baseUrl?.takeIf { it.isNotBlank() }
             ?: return Toasts.show(localized(DMR.strings.this_source_has_no_website))
-        if (!openingWebsite.compareAndSet(false, true)) return
-        if (!isBrowserStarted()) Toasts.show(localized(DMR.strings.opening))
-        val browserJob = appScope.launch(Dispatchers.IO) {
-            try {
-                val opened = try {
-                    openSiteWindow(url, localized(DMR.strings.sign_in_or_pass_the_sites))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    e.rethrowIfFatal()
-                    logcat(LogPriority.ERROR, e) { "Could not open the built-in browser" }
-                    false
-                }
-                if (!opened) {
-                    Toasts.show(localized(DMR.strings.the_built_in_browser_could_not))
-                    return@launch
-                }
-            } finally {
-                openingWebsite.set(false)
+        if (openingWebsite.get() != null) return
+        lateinit var browserJob: Job
+        browserJob = appScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val opened = try {
+                openSiteWindow(url, localized(DMR.strings.sign_in_or_pass_the_sites))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                e.rethrowIfFatal()
+                logcat(LogPriority.ERROR, e) { "Could not open the built-in browser" }
+                false
+            }
+            if (!opened) {
+                Toasts.show(localized(DMR.strings.the_built_in_browser_could_not))
+                return@launch
             }
             if (!disposed && screenModelScope.isActive) {
                 withContext(Dispatchers.Main) {
@@ -322,7 +319,13 @@ class SourceScreenModel(
                 }
             }
         }
-        browserJob.invokeOnCompletion { openingWebsite.set(false) }
+        if (!openingWebsite.compareAndSet(null, browserJob)) {
+            browserJob.cancel()
+            return
+        }
+        browserJob.invokeOnCompletion { openingWebsite.compareAndSet(browserJob, null) }
+        if (!isBrowserStarted()) Toasts.show(localized(DMR.strings.opening))
+        browserJob.start()
     }
 
     // ZOUKAN -->

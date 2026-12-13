@@ -365,4 +365,65 @@ class GlobalSearchScreenTest {
             collector.cancel()
         }
     }
+
+    @Test
+    fun `openWebsite holds per-source guard until retry dispatch completes`() {
+        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        appScopes += appScope
+        val attempts = AtomicInteger(0)
+        val blocked = httpSource(41L, "BlockedRetry") {
+            if (attempts.incrementAndGet() == 1) {
+                throw HttpException(403)
+            }
+            MangasPage(listOf(sManga("/ok", "Recovered")), false)
+        }
+        val windowCalls = AtomicInteger(0)
+        val firstClosed = CountDownLatch(1)
+        val model = GlobalSearchScreenModel(
+            query = "Alpha",
+            sourceManager = mockk(relaxed = true) { every { getAll() } returns listOf(blocked) },
+            preferences = desktopPrefs,
+            networkToLocalManga = networkToLocal(),
+            sourcePreferences = sourcePrefs,
+            appScope = appScope,
+            isBrowserStarted = { true },
+            openSiteWindow = { _, _ ->
+                if (windowCalls.incrementAndGet() == 1) {
+                    firstClosed.countDown()
+                }
+                true
+            },
+        )
+        models += model
+        Await.until("initial search errored") { model.state.value[41L] is GlobalSearchScreenModel.Result.Error }
+
+        val mainBlocked = CountDownLatch(1)
+        val releaseMain = CountDownLatch(1)
+        val blockerScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        blockerScope.launch {
+            mainBlocked.countDown()
+            releaseMain.await(5, TimeUnit.SECONDS)
+        }
+        try {
+            mainBlocked.await(5, TimeUnit.SECONDS) shouldBe true
+            model.openWebsite(blocked)
+            firstClosed.await(5, TimeUnit.SECONDS) shouldBe true
+
+            model.openWebsite(blocked)
+            runBlocking { delay(50) }
+            windowCalls.get() shouldBe 1
+
+            releaseMain.countDown()
+            Await.until("source retried after first job completed") {
+                (model.state.value[41L] as? GlobalSearchScreenModel.Result.Success)
+                    ?.manga?.map { it.ogTitle } == listOf("Recovered")
+            }
+
+            model.openWebsite(blocked)
+            Await.until("second openWebsite allowed after completion") { windowCalls.get() == 2 }
+        } finally {
+            releaseMain.countDown()
+            blockerScope.cancel()
+        }
+    }
 }
