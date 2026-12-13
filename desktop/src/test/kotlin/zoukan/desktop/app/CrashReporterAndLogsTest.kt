@@ -1,5 +1,12 @@
 package zoukan.desktop.app
 
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.runDesktopComposeUiTest
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.LoggerContext
 import ch.qos.logback.classic.spi.ILoggingEvent
@@ -10,14 +17,32 @@ import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertTimeoutPreemptively
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.RegisterExtension
 import org.junit.jupiter.api.io.TempDir
 import org.slf4j.LoggerFactory
+import tachiyomi.core.common.preference.PreferenceStore
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.addSingleton
 import zoukan.desktop.ZoukanDirs
+import zoukan.desktop.compat.localized
+import zoukan.desktop.testing.Await
+import zoukan.desktop.testing.FreshInjekt
+import zoukan.desktop.testkit.TestPreferenceStore
+import zoukan.desktop.ui.common.LazyColumn
+import zoukan.desktop.ui.settings.aboutSettings
+import zoukan.i18n.desktop.DMR
+import zoukan.i18n.desktop.crash_logs
+import zoukan.i18n.desktop.saved_newest
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.swing.SwingUtilities
 
 class CrashReporterTest {
     @TempDir
@@ -364,5 +389,45 @@ class LogFileTest {
         val line = layout.doLayout(event)
         line shouldNotContain "LEAK6"
         line shouldContain "could not be written"
+    }
+}
+
+@OptIn(ExperimentalTestApi::class)
+class AboutCrashReportsLoadTest {
+    @JvmField
+    @RegisterExtension
+    val injekt = FreshInjekt()
+
+    @TempDir
+    lateinit var temp: File
+
+    @Test
+    fun `About settings loads crash reports off the UI thread`() {
+        Injekt.addSingleton<PreferenceStore>(TestPreferenceStore())
+        val callerThreads = ConcurrentLinkedQueue<Thread>()
+        val onEdt = AtomicBoolean(true)
+        val report = File(temp, "crash-20260101-120000-000.txt")
+        mockkObject(CrashReporter)
+        try {
+            every { CrashReporter.crashDir } returns temp
+            every { CrashReporter.reports() } answers {
+                callerThreads += Thread.currentThread()
+                onEdt.set(SwingUtilities.isEventDispatchThread())
+                listOf(report)
+            }
+            runDesktopComposeUiTest {
+                setContent { LazyColumn(Modifier.testTag("about-list")) { aboutSettings() } }
+                onNodeWithTag("about-list").performScrollToNode(hasText(localized(DMR.strings.crash_logs)))
+                Await.until("crash reports loaded") {
+                    onAllNodes(hasText(localized(DMR.strings.saved_newest, 1, report.name), substring = true))
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+            }
+            onEdt.get() shouldBe false
+            callerThreads.isEmpty() shouldBe false
+        } finally {
+            unmockkObject(CrashReporter)
+        }
     }
 }

@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -27,6 +28,7 @@ import eu.kanade.tachiyomi.AppInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.action_close
 import tachiyomi.i18n.action_download
@@ -117,7 +119,9 @@ fun LazyListScope.aboutSettings() {
         )
     }
     item(key = "about-crashes") {
-        val reports = remember { CrashReporter.reports() }
+        val reports by produceState(emptyList(), CrashReporter.crashDir) {
+            value = withContext(Dispatchers.IO) { CrashReporter.reports() }
+        }
         SettingRow(
             localized(DMR.strings.crash_logs),
             if (reports.isEmpty()) localized(DMR.strings.no_crashes_recorded) else localized(DMR.strings.saved_newest, reports.size, reports.first().name),
