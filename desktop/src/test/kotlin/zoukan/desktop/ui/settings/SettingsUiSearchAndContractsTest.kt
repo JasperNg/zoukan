@@ -25,8 +25,11 @@ import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onAllNodesWithText
@@ -34,6 +37,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
@@ -233,12 +237,53 @@ class SettingsWidgetsTest {
     }
 
     @Test
-    fun `a slider's steps are one per whole number`() {
+    fun `a slider's steps are one per whole number up to 50 and 0 for wider ranges`() {
         sliderSteps(0..10) shouldBe 9
+        sliderSteps(0..50) shouldBe 49
+        sliderSteps(0..51) shouldBe 0
+        sliderSteps(-9999..0) shouldBe 0
+        sliderSteps(0..9999) shouldBe 0
         sliderSteps(1..2) shouldBe 0
         sliderSteps(3..3) shouldBe 0
         // An empty range has no steps rather than a negative count
         sliderSteps(5..1) shouldBe 0
+    }
+
+    @Test
+    fun `clicking a slider's readout opens numeric input that validates range and saves exact values`() = runDesktopComposeUiTest {
+        val preference = TestPreference("threshold", default = 0, initial = -10)
+        setContent { SliderPreference("Threshold", preference, -9999..0) { it.toString() } }
+
+        onNodeWithText("-10").performClick()
+        waitForIdle()
+        onNodeWithText("-9999..0").assertExists()
+
+        // Out-of-range and non-numeric values keep OK disabled
+        onNode(hasSetTextAction()).performTextReplacement("5")
+        waitForIdle()
+        onNodeWithText(ok).assertIsNotEnabled()
+
+        onNode(hasSetTextAction()).performTextReplacement("abc")
+        waitForIdle()
+        onNodeWithText(ok).assertIsNotEnabled()
+
+        // Valid negative value in range enables OK and saves on confirm
+        onNode(hasSetTextAction()).performTextReplacement("-150")
+        waitForIdle()
+        onNodeWithText(ok).assertIsEnabled()
+        onNodeWithText(ok).performClick()
+        waitForIdle()
+
+        preference.writes shouldBe listOf(-150)
+        onNodeWithText("-150").assertExists()
+
+        // Cancelling writes nothing
+        onNodeWithText("-150").performClick()
+        waitForIdle()
+        onNode(hasSetTextAction()).performTextReplacement("-200")
+        onNodeWithText(cancel).performClick()
+        waitForIdle()
+        preference.writes shouldBe listOf(-150)
     }
 
     // --- SetMemberPreference ---

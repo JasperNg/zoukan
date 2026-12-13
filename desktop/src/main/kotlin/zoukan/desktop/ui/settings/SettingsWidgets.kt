@@ -11,13 +11,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.triStateToggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -25,12 +29,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import tachiyomi.core.common.preference.Preference
 import tachiyomi.domain.category.model.Category
@@ -180,10 +194,19 @@ fun <T> ChoicePreference(title: String, preference: Preference<T>, choices: List
 fun SliderPreference(title: String, preference: Preference<Int>, range: IntRange, label: (Int) -> String) {
     val saved by preference.collectAsState()
     var value by remember(saved) { mutableFloatStateOf(saved.toFloat()) }
+    var editing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(horizontal = Spacing.SettingsRowInset, vertical = 8.dp)) {
-        Row {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-            Text(label(value.roundToInt()), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                label(value.roundToInt()),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(role = Role.Button) { editing = true }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
         }
         Slider(
             value = value,
@@ -195,6 +218,71 @@ fun SliderPreference(title: String, preference: Preference<Int>, range: IntRange
             modifier = Modifier.semantics { contentDescription = title },
         )
     }
+    if (editing) {
+        SliderValueDialog(
+            title = title,
+            initial = value.roundToInt(),
+            range = range,
+            onDismiss = { editing = false },
+            onConfirm = { entered ->
+                value = entered.toFloat()
+                preference.set(entered)
+                editing = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun SliderValueDialog(
+    title: String,
+    initial: Int,
+    range: IntRange,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    var text by remember { mutableStateOf(initial.toString()) }
+    val parsed = text.trim().toIntOrNull()
+    val valid = parsed != null && parsed in range
+    val focus = remember { FocusRequester() }
+
+    fun submit() {
+        if (parsed != null && parsed in range) onConfirm(parsed)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                isError = text.isNotEmpty() && !valid,
+                supportingText = { Text("${range.first}..${range.last}") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(focus)
+                    .onPreviewKeyEvent { event ->
+                        if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter)) {
+                            submit()
+                            true
+                        } else {
+                            false
+                        }
+                    },
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = valid, onClick = ::submit) { Text(localized(MR.strings.action_ok)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) }
+        },
+    )
 }
 
 /** A switch for one value of a string set preference, such as one library update restriction. */
@@ -337,8 +425,11 @@ internal fun multiSelectSummary(value: Set<String>, choices: List<Pair<String, S
 /** [value] with [member] added ([on]) or removed; other members stay. */
 internal fun withMember(value: Set<String>, member: String, on: Boolean): Set<String> = if (on) value + member else value - member
 
-/** The slider's steps between its ends: one stop per whole number of [range]. */
-internal fun sliderSteps(range: IntRange): Int = (range.last - range.first - 1).coerceAtLeast(0)
+/** The slider's steps between its ends: one stop per whole number when [range] has at most 50 stops; continuous (0) for wider ranges. */
+internal fun sliderSteps(range: IntRange): Int {
+    val span = range.last.toLong() - range.first.toLong()
+    return if (span <= 1L || span > 50L) 0 else (span - 1L).toInt()
+}
 
 /** A category's box in the include/exclude dialog: included is checked, excluded is indeterminate. */
 internal fun categoryState(id: String, included: Set<String>, excluded: Set<String>): ToggleableState = when (id) {
