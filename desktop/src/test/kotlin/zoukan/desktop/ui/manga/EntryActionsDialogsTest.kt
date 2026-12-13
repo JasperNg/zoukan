@@ -1,5 +1,6 @@
 package zoukan.desktop.ui.manga
 
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import eu.kanade.domain.manga.interactor.UpdateManga
@@ -251,6 +253,49 @@ class EntryActionsDialogsTest {
             onNodeWithText(localized(MR.strings.action_download)).performClick()
             waitForIdle()
             confirmed shouldBe listOf(3)
+        }
+
+        @Test
+        fun `custom download submits once on Enter and NumPadEnter when count is valid`() {
+            listOf(Key.Enter to "3", Key.NumPadEnter to "12").forEach { (key, digits) ->
+                runDesktopComposeUiTest {
+                    val confirmed = mutableListOf<Int>()
+                    var dismissed = 0
+                    setContent { CustomDownloadDialog(onConfirm = { confirmed += it }, onDismiss = { dismissed++ }) }
+                    onNode(hasSetTextAction()).performTextInput(digits)
+                    onNode(hasSetTextAction()).performKeyInput {
+                        keyDown(key)
+                        keyUp(key)
+                    }
+                    waitForIdle()
+                    confirmed shouldBe listOf(digits.toInt())
+                    dismissed shouldBe 1
+                }
+            }
+        }
+
+        @Test
+        fun `custom download ignores Enter when input is empty or zero`() = runDesktopComposeUiTest {
+            val confirmed = mutableListOf<Int>()
+            var dismissed = 0
+            setContent { CustomDownloadDialog(onConfirm = { confirmed += it }, onDismiss = { dismissed++ }) }
+            onNode(hasSetTextAction()).performClick()
+            onNode(hasSetTextAction()).performKeyInput {
+                keyDown(Key.Enter)
+                keyUp(Key.Enter)
+            }
+            waitForIdle()
+            confirmed shouldBe emptyList()
+            dismissed shouldBe 0
+
+            onNode(hasSetTextAction()).performTextInput("0")
+            onNode(hasSetTextAction()).performKeyInput {
+                keyDown(Key.Enter)
+                keyUp(Key.Enter)
+            }
+            waitForIdle()
+            confirmed shouldBe emptyList()
+            dismissed shouldBe 0
         }
 
         private val categories = listOf(

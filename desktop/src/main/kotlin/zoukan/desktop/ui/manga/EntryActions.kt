@@ -36,6 +36,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import eu.kanade.domain.manga.interactor.UpdateManga
@@ -378,6 +383,11 @@ fun DuplicateDialog(
 fun CustomDownloadDialog(onConfirm: (Int) -> Unit, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
     val count = text.toIntOrNull()?.takeIf { it > 0 }
+    fun submit() {
+        val value = count ?: return
+        onConfirm(value)
+        onDismiss()
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(localized(DMR.strings.download_next_chapters)) },
@@ -387,13 +397,18 @@ fun CustomDownloadDialog(onConfirm: (Int) -> Unit, onDismiss: () -> Unit) {
                 onValueChange = { text = it.filter(Char::isDigit).take(4) },
                 label = { Text(localized(DMR.strings.number_of_unread_chapters)) },
                 singleLine = true,
+                modifier = Modifier.onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter) && count != null) {
+                        submit()
+                        true
+                    } else {
+                        false
+                    }
+                },
             )
         },
         confirmButton = {
-            TextButton(enabled = count != null, onClick = {
-                count?.let(onConfirm)
-                onDismiss()
-            }) { Text(localized(MR.strings.action_download)) }
+            TextButton(enabled = count != null, onClick = ::submit) { Text(localized(MR.strings.action_download)) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(localized(MR.strings.action_cancel)) } },
     )
