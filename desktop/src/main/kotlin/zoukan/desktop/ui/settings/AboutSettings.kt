@@ -265,7 +265,11 @@ private fun UpdateRow() {
                     // Off-EDT on ServiceScope (not AppScope, so AppShutdown.runForApp on Windows does not deadlock waiting for itself)
                     ServiceScope.launch(Dispatchers.IO) {
                         try {
-                            SystemEffects.current.installUpdate(s.file) { exitApp(0) }
+                            SystemEffects.current.installUpdate(
+                                s.file,
+                                prepareExit = { prepareForUpdateExit() },
+                                quit = { SystemEffects.current.exit(0) },
+                            )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
@@ -286,32 +290,45 @@ private fun browse(url: String) {
     runCatching { zoukan.desktop.app.ExternalLinks.browse(url) }.onFailure { Toasts.error(localized(DMR.strings.could_not_open_the_page), it) }
 }
 
-private fun exitApp(code: Int) = exitForUpdate(code)
+private fun disposeBrowsersForUpdate() {
+    runCatching { BrowserWindow.disposeAllForQuit() }
+    runCatching {
+        if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+            KcefWebViewProvider.disposePending()
+        } else {
+            javax.swing.SwingUtilities.invokeAndWait { KcefWebViewProvider.disposePending() }
+        }
+    }
+}
 
 /**
- * Exits for the update install on Windows: stops background work and checkpoints the database
- * before disposing browser windows and cleaning the browser profile, in the same order as at any
- * quit (see main). Must not be called from a coroutine on [AppScope], which [AppShutdown.runForApp]
+ * Prepares the app to exit for a Windows update before `msiexec.exe` starts: disposes open
+ * browser windows, stops background work and checkpoints the database, and cleans the browser
+ * profile. Must not be called from a coroutine on [AppScope], which [AppShutdown.runForApp] waits for.
+ */
+internal fun prepareForUpdateExit(
+    disposeBrowsers: () -> Unit = ::disposeBrowsersForUpdate,
+    runShutdown: () -> Unit = { AppShutdown.runForApp(AppScope) },
+    cleanProfile: () -> Unit = { runCatching { JcefRuntime.cleanProfileAtQuit() } },
+) {
+    disposeBrowsers()
+    runShutdown()
+    cleanProfile()
+}
+
+/**
+ * Exits for the update install on Windows: disposes browser windows, stops background work and
+ * checkpoints the database, cleans the browser profile, and exits the process without running a
+ * second shutdown. Must not be called from a coroutine on [AppScope], which [AppShutdown.runForApp]
  * waits for.
  */
 internal fun exitForUpdate(
     code: Int,
     runShutdown: () -> Unit = { AppShutdown.runForApp(AppScope) },
-    disposeBrowsers: () -> Unit = {
-        runCatching { BrowserWindow.disposeAllForQuit() }
-        runCatching {
-            if (javax.swing.SwingUtilities.isEventDispatchThread()) {
-                KcefWebViewProvider.disposePending()
-            } else {
-                javax.swing.SwingUtilities.invokeAndWait { KcefWebViewProvider.disposePending() }
-            }
-        }
-    },
+    disposeBrowsers: () -> Unit = ::disposeBrowsersForUpdate,
     cleanProfile: () -> Unit = { runCatching { JcefRuntime.cleanProfileAtQuit() } },
     exit: (Int) -> Unit = SystemEffects.current::exit,
 ) {
-    runShutdown()
-    disposeBrowsers()
-    cleanProfile()
+    prepareForUpdateExit(disposeBrowsers, runShutdown, cleanProfile)
     exit(code)
 }

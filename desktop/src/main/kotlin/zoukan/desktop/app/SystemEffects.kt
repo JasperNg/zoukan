@@ -40,6 +40,12 @@ internal interface SystemEffects {
     /** Starts the downloaded installer [file]; [quit] ends the app when the installer replaces it. */
     fun installUpdate(file: File, quit: () -> Unit)
 
+    /**
+     * Starts the downloaded installer [file]; on Windows [prepareExit] closes browser windows and
+     * runs shutdown before starting the installer, then [quit] exits the process.
+     */
+    fun installUpdate(file: File, prepareExit: () -> Unit, quit: () -> Unit) = installUpdate(file, quit)
+
     /** Ends the process with [code]. */
     fun exit(code: Int)
 
@@ -91,6 +97,9 @@ internal interface SystemEffects {
         override fun copy(contents: Transferable) = Toolkit.getDefaultToolkit().systemClipboard.setContents(contents, null)
 
         override fun installUpdate(file: File, quit: () -> Unit) = zoukan.desktop.update.Updates.install(file, quit)
+
+        override fun installUpdate(file: File, prepareExit: () -> Unit, quit: () -> Unit) =
+            zoukan.desktop.update.Updates.install(file, prepareExit, quit)
 
         override fun exit(code: Int): Unit = exitProcess(code)
     }

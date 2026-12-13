@@ -216,17 +216,21 @@ object Updates {
     }
 
     /**
-     * Opens the installer. On Windows the MSI replaces the installed app, so Zoukan quits after
-     * starting it ([quit]); on macOS the disk image opens for Zoukan to be dragged to Applications.
-     * Throws when the installer is not signed by this app's publisher (see [InstallerSignature]).
+     * Opens the installer. On Windows the MSI replaces the installed app, so Zoukan prepares for exit
+     * ([prepareExit]) before starting it and exits ([quit]) after; on macOS the disk image opens
+     * for Zoukan to be dragged to Applications. Throws when the installer is not signed by this
+     * app's publisher (see [InstallerSignature]).
      */
-    fun install(file: File, quit: () -> Unit) =
-        install(file, Platform.current, { ProcessBuilder(it).start() }, quit)
+    fun install(file: File, prepareExit: () -> Unit, quit: () -> Unit) =
+        install(file, Platform.current, { ProcessBuilder(it).start() }, prepareExit, quit)
+
+    fun install(file: File, quit: () -> Unit) = install(file, {}, quit)
 
     internal fun install(
         file: File,
         platform: Platform = Platform.current,
         launch: (List<String>) -> Unit = { ProcessBuilder(it).start() },
+        prepareExit: () -> Unit = {},
         quit: () -> Unit,
     ) {
         if (!_installing.compareAndSet(false, true)) return
@@ -251,6 +255,7 @@ object Updates {
             }
             (releaseSignature.verify(copy, sigFile) as? InstallerSignature.Verdict.Rejected)?.let { reject(it.reason) }
             (signature.verify(copy) as? InstallerSignature.Verdict.Rejected)?.let { reject(it.reason) }
+            if (platform == Platform.WINDOWS) prepareExit()
             installerCommand(platform, copy)?.let(launch)
             if (platform == Platform.WINDOWS) quit()
         } finally {

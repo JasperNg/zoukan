@@ -78,6 +78,7 @@ import zoukan.desktop.testkit.TestPreferenceStore
 import zoukan.desktop.ui.common.LazyColumn
 import zoukan.desktop.ui.settings.aboutSettings
 import zoukan.desktop.ui.settings.exitForUpdate
+import zoukan.desktop.ui.settings.prepareForUpdateExit
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.could_not_use_the_secret_store
 import zoukan.i18n.desktop.include_test_releases
@@ -841,6 +842,33 @@ class UpdateInstallFlowTest {
         order.toList().takeLast(3) shouldBe listOf("disposeBrowsers", "cleanProfile", "exit:0")
     }
 
+    @Test
+    fun `prepareForUpdateExit disposes browsers before shutdown and exit runs once without a second shutdown`() = runBlocking<Unit> {
+        val order = ConcurrentLinkedQueue<String>()
+        val shutdownCalls = AtomicInteger(0)
+        val exited = CountDownLatch(1)
+        SystemEffects.current = object : SystemEffects by RecordingEffects() {
+            override fun exit(code: Int) {
+                order += "exit:$code"
+                exited.countDown()
+            }
+        }
+
+        prepareForUpdateExit(
+            disposeBrowsers = { order += "disposeBrowsers" },
+            runShutdown = {
+                shutdownCalls.incrementAndGet()
+                order += "shutdown"
+            },
+            cleanProfile = { order += "cleanProfile" },
+        )
+        SystemEffects.current.exit(0)
+        exited.await(5, TimeUnit.SECONDS) shouldBe true
+
+        shutdownCalls.get() shouldBe 1
+        order.toList() shouldBe listOf("disposeBrowsers", "shutdown", "cleanProfile", "exit:0")
+    }
+
     private class RecordingEffects : SystemEffects {
         val installed = ConcurrentLinkedQueue<File>()
         val other = ConcurrentLinkedQueue<String>()
@@ -936,5 +964,67 @@ class UpdatesInstallTest {
         val bad = File(temp, "bad.msi").apply { writeText("bad") }
         shouldThrow<IOException> { Updates.install(bad) {} }
         Updates.installing.value shouldBe false
+    }
+
+    @Test
+    fun `Windows install runs prepareExit before launching msiexec and quits after`() {
+        val key = TestReleaseKey()
+        val name = "Zoukan-2.1.0.msi"
+        val installer = ByteArray(1024) { it.toByte() }
+        val file = File(temp, name).apply { writeBytes(installer) }
+        File(temp, "$name.sig").writeBytes(key.sign(name, installer))
+        Updates.releaseSignatureForTests = key.verifier
+        val events = mutableListOf<String>()
+        try {
+            Updates.install(
+                file = file,
+                platform = Platform.WINDOWS,
+                launch = { cmd -> events += "launch:${File(cmd.first()).name}" },
+                prepareExit = { events += "prepareExit" },
+                quit = { events += "quit" },
+            )
+            events shouldBe listOf("prepareExit", "launch:msiexec.exe", "quit")
+        } finally {
+            Updates.releaseSignatureForTests = null
+        }
+    }
+
+    @Test
+    fun `macOS install launches open without calling prepareExit or quit`() {
+        val key = TestReleaseKey()
+        val name = "Zoukan-2.1.0.dmg"
+        val installer = ByteArray(1024) { it.toByte() }
+        val file = File(temp, name).apply { writeBytes(installer) }
+        File(temp, "$name.sig").writeBytes(key.sign(name, installer))
+        Updates.releaseSignatureForTests = key.verifier
+        val events = mutableListOf<String>()
+        try {
+            Updates.install(
+                file = file,
+                platform = Platform.MACOS,
+                launch = { cmd -> events += "launch:${cmd.first()}" },
+                prepareExit = { events += "prepareExit" },
+                quit = { events += "quit" },
+            )
+            events shouldBe listOf("launch:/usr/bin/open")
+        } finally {
+            Updates.releaseSignatureForTests = null
+        }
+    }
+
+    @Test
+    fun `rejected installer does not run prepareExit, launch, or quit`() {
+        val bad = File(temp, "bad.msi").apply { writeText("bad") }
+        val events = mutableListOf<String>()
+        shouldThrow<IOException> {
+            Updates.install(
+                file = bad,
+                platform = Platform.WINDOWS,
+                launch = { events += "launch" },
+                prepareExit = { events += "prepareExit" },
+                quit = { events += "quit" },
+            )
+        }
+        events.shouldBeEmpty()
     }
 }
