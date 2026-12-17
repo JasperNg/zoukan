@@ -51,7 +51,7 @@ object SampleStores {
 
     val KEIYOUSHI = SampleStore(
         id = "keiyoushi",
-        url = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/repo.json",
+        url = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb",
         minExtensions = 1000,
     )
 

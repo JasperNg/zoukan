@@ -481,7 +481,7 @@ harness profile's setting. The run prints the server it uses. Use it when the lo
 redirects a site, or to check a provider:
 
 ```bash
-./gradlew :desktop:runTools --args="harness --doh quad9 --store https://raw.githubusercontent.com/keiyoushi/extensions/repo/repo.json --packages en.comix"
+./gradlew :desktop:runTools --args="harness --doh quad9 --store https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb --packages en.comix"
 ```
 
 The "First image" column gives the first page's type, size and size in pixels (`ok image/webp

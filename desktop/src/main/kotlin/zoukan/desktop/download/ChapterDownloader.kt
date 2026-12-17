@@ -72,7 +72,7 @@ class ChapterDownloader(
         tmp.listFiles { f -> f.name.endsWith(".tmp") }?.forEach { it.delete() }
 
         val pages = pageList()
-            .mapIndexed { i, page -> Page(i, page.url, page.imageUrl, page.uri) }
+            .mapIndexed { i, page -> Page(i, page.url, page.imageUrl, page.uri).apply { musicKey = page.musicKey } }
         if (pages.isEmpty()) error("The source returned no pages")
         val digits = pages.size.toString().length.coerceAtLeast(3)
         var done = 0

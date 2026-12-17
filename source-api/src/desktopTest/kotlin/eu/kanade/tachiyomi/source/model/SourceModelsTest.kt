@@ -1,6 +1,8 @@
 package eu.kanade.tachiyomi.source.model
 
+import android.net.Uri
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.online.HttpSource
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.runBlocking
@@ -9,6 +11,7 @@ import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import rx.Observable
+import kotlin.coroutines.Continuation
 
 /**
  * The extension API's models as the app copies and merges them: a copy must keep every field the
@@ -32,10 +35,31 @@ class SourceModelsTest {
         update_strategy = UpdateStrategy.ONLY_FETCH_ONCE
         initialized = true
         memo = this@SourceModelsTest.memo
+        banner = "https://example.org/banner.jpg"
+        contentRating = SManga.ContentRating.Teen
+        trackers = mapOf(
+            SManga.Tracker.AniList to "12345",
+            SManga.Tracker.MyAnimeList to "67890",
+        )
+        readingMode = SManga.ReadingMode.RightToLeft
     }
 
     private fun SManga.fields() = listOf(
-        url, title, artist, author, description, genre, status, thumbnail_url, update_strategy, initialized, memo,
+        url,
+        title,
+        artist,
+        author,
+        description,
+        genre,
+        status,
+        thumbnail_url,
+        update_strategy,
+        initialized,
+        memo,
+        banner,
+        contentRating,
+        trackers,
+        readingMode,
     )
 
     @Test
@@ -56,6 +80,25 @@ class SourceModelsTest {
         copy.thumbnail_url shouldBe "https://example.org/cover.jpg"
         copy.memo shouldBe memo
         copy.initialized shouldBe true
+        copy.banner shouldBe "https://example.org/banner.jpg"
+        copy.contentRating shouldBe SManga.ContentRating.Teen
+        copy.trackers shouldBe mapOf(
+            SManga.Tracker.AniList to "12345",
+            SManga.Tracker.MyAnimeList to "67890",
+        )
+        copy.readingMode shouldBe SManga.ReadingMode.RightToLeft
+
+        val overridden = fullManga().copy(
+            banner = "https://example.org/new-banner.jpg",
+            contentRating = SManga.ContentRating.Mature,
+            trackers = mapOf(SManga.Tracker.MangaUpdates to "999"),
+            readingMode = SManga.ReadingMode.LongStrip,
+        )
+        overridden.title shouldBe "Title"
+        overridden.banner shouldBe "https://example.org/new-banner.jpg"
+        overridden.contentRating shouldBe SManga.ContentRating.Mature
+        overridden.trackers shouldBe mapOf(SManga.Tracker.MangaUpdates to "999")
+        overridden.readingMode shouldBe SManga.ReadingMode.LongStrip
     }
 
     @Test
@@ -174,9 +217,71 @@ class SourceModelsTest {
         SChapter::class.java.getMethod("setThumbnail", thumbnailClass)
         SChapter::class.java.getMethod("getScanlators")
         SChapter::class.java.getMethod("setScanlators", List::class.java)
+        SChapter::class.java.getMethod("getHasMusic")
+        SChapter::class.java.getMethod("setHasMusic", Boolean::class.javaPrimitiveType)
+
+        Page::class.java.getMethod("getMusicKey")
+        Page::class.java.getMethod("setMusicKey", String::class.java)
+        Page::class.java.getConstructor(
+            Int::class.javaPrimitiveType,
+            String::class.java,
+            String::class.java,
+            Uri::class.java,
+        )
+        Page::class.java.getConstructor(
+            String::class.java,
+            String::class.java,
+            String::class.java,
+        )
+
+        val contentRatingClass = Class.forName("eu.kanade.tachiyomi.source.model.SManga\$ContentRating")
+        contentRatingClass.isEnum shouldBe true
+        contentRatingClass.enumConstants.map { (it as Enum<*>).name } shouldBe listOf(
+            "Everyone",
+            "Teen",
+            "Mature",
+            "Adults",
+        )
+
+        val readingModeClass = Class.forName("eu.kanade.tachiyomi.source.model.SManga\$ReadingMode")
+        readingModeClass.isEnum shouldBe true
+        readingModeClass.enumConstants.map { (it as Enum<*>).name } shouldBe listOf(
+            "RightToLeft",
+            "LeftToRight",
+            "LongStrip",
+        )
+
+        val trackerClass = Class.forName("eu.kanade.tachiyomi.source.model.SManga\$Tracker")
+        trackerClass.isEnum shouldBe true
+        trackerClass.enumConstants.map { (it as Enum<*>).name } shouldBe listOf(
+            "AniList",
+            "Bangumi",
+            "Comick",
+            "Hikka",
+            "Kitsu",
+            "MangaBaka",
+            "MangaUpdates",
+            "MyAnimeList",
+            "Shikimori",
+            "AnimePlanet",
+            "NovelUpdates",
+        )
 
         SManga::class.java.getMethod("getGenres")
         SManga::class.java.getMethod("setGenres", List::class.java)
+        SManga::class.java.getMethod("getBanner")
+        SManga::class.java.getMethod("setBanner", String::class.java)
+        SManga::class.java.getMethod("getContentRating")
+        SManga::class.java.getMethod("setContentRating", contentRatingClass)
+        SManga::class.java.getMethod("getReadingMode")
+        SManga::class.java.getMethod("setReadingMode", readingModeClass)
+        SManga::class.java.getMethod("getTrackers")
+        SManga::class.java.getMethod("setTrackers", Map::class.java)
+
+        HttpSource::class.java.declaredMethods.single {
+            it.name == "musicRequest" &&
+                it.parameterTypes.toList() == listOf(Page::class.java, Continuation::class.java)
+        }
 
         SMangaUpdate::class.java.getConstructor(
             Function1::class.java,
@@ -332,5 +437,74 @@ class SourceModelsTest {
         legacyUpdate.manga() shouldBe remoteManga
         legacyUpdate.chapters() shouldBe remoteChapters
         legacyUpdate.related shouldBe null
+    }
+
+    @Test
+    fun `tachiyomix 1_7 model defaults are initialized safely`() {
+        val page = Page(0)
+        page.musicKey shouldBe null
+
+        val chapter = SChapter.create()
+        chapter.hasMusic shouldBe false
+
+        val manga = SManga.create()
+        manga.banner shouldBe null
+        manga.contentRating shouldBe null
+        manga.readingMode shouldBe null
+        manga.trackers.isEmpty() shouldBe true
+    }
+
+    @Test
+    fun `chapter hasMusic survives copyFrom`() {
+        val withMusic = SChapter.create().apply {
+            url = "/c/music"
+            name = "Music Chapter"
+            hasMusic = true
+        }
+        val silent = SChapter.create().apply {
+            url = "/c/silent"
+            name = "Silent Chapter"
+            hasMusic = false
+        }
+
+        val target = SChapter.create().apply {
+            url = "/c/old"
+            name = "Old"
+        }
+        target.copyFrom(withMusic)
+        target.hasMusic shouldBe true
+
+        target.copyFrom(silent)
+        target.hasMusic shouldBe false
+    }
+
+    @Test
+    fun `page secondary constructor sets url, imageUrl, and musicKey with legacy defaults`() {
+        val emptyPage = Page()
+        emptyPage.index shouldBe 0
+        emptyPage.number shouldBe 1
+        emptyPage.url shouldBe ""
+        emptyPage.imageUrl shouldBe null
+        emptyPage.uri shouldBe null
+        emptyPage.musicKey shouldBe null
+
+        val page = Page(
+            url = "/page/1",
+            imageUrl = "https://example.org/1.jpg",
+            musicKey = "bgm-track-1",
+        )
+        page.index shouldBe 0
+        page.number shouldBe 1
+        page.url shouldBe "/page/1"
+        page.imageUrl shouldBe "https://example.org/1.jpg"
+        page.uri shouldBe null
+        page.musicKey shouldBe "bgm-track-1"
+
+        val positional = Page("/page/2", "https://example.org/2.jpg", "bgm-track-2")
+        positional.index shouldBe 0
+        positional.url shouldBe "/page/2"
+        positional.imageUrl shouldBe "https://example.org/2.jpg"
+        positional.uri shouldBe null
+        positional.musicKey shouldBe "bgm-track-2"
     }
 }

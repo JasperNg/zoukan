@@ -48,6 +48,48 @@ interface SManga : Serializable {
      */
     var memo: JsonObject
 
+    /**
+     * URL of the manga's banner image.
+     *
+     * Typically, a wide image shown in headers or detailed views.
+     * May be `null` if the source does not provide one.
+     *
+     * @since tachiyomix 1.7
+     */
+    var banner: String?
+
+    /**
+     * Age-based content rating of the manga.
+     *
+     * `null` if unknown.
+     *
+     * @since tachiyomix 1.7
+     */
+    var contentRating: ContentRating?
+
+    /**
+     * Ids of the manga on trackers, keyed by tracker.
+     *
+     * Lets the app link the manga to its tracker entries directly, instead of asking the user to
+     * search for them. Each value must be a unique identifier of the manga on the tracker, as used
+     * primarily by its API, or otherwise on its site.
+     *
+     * Only include trackers the source knows the id for. Defaults to an empty map.
+     *
+     * @see Tracker
+     * @since tachiyomix 1.7
+     */
+    var trackers: Map<Tracker, String>
+
+    /**
+     * Preferred reading mode provided by the source, or the majority from the source.
+     *
+     * Leave it `null` if the source provides entries of various modes and doesn't provide explicit data.
+     *
+     * @since tachiyomix 1.7
+     */
+    var readingMode: ReadingMode?
+
     // SY -->
     val originalTitle: String
     val originalAuthor: String?
@@ -78,6 +120,57 @@ interface SManga : Serializable {
         it.update_strategy = update_strategy
         it.initialized = initialized
         it.memo = memo
+        it.banner = banner
+        it.contentRating = contentRating
+        it.trackers = trackers
+        it.readingMode = readingMode
+    }
+
+    /**
+     * Trackers a source can give the manga's id for in [SManga.trackers].
+     *
+     * Only trackers with a public, stable id per manga are listed, since the same id must work for
+     * every user of the tracker.
+     *
+     * @since tachiyomix 1.7
+     */
+    enum class Tracker {
+        AniList,
+        Bangumi,
+        Comick,
+        Hikka,
+        Kitsu,
+        MangaBaka,
+        MangaUpdates,
+        MyAnimeList,
+        Shikimori,
+        AnimePlanet,
+        NovelUpdates,
+    }
+
+    enum class ContentRating {
+        /** Suitable for all ages. */
+        Everyone,
+
+        /** Suitable for teens. May contain violence, suggestive themes or strong language. */
+        Teen,
+
+        /** Suitable for mature readers. May contain intense violence, gore, sexual content or strong language. */
+        Mature,
+
+        /** Suitable for adults only. */
+        Adults,
+    }
+
+    enum class ReadingMode {
+        /** Pages read from right to left, as in most manga. */
+        RightToLeft,
+
+        /** Pages read from left to right, as in most comics. */
+        LeftToRight,
+
+        /** One continuous vertical strip, as in most webtoons. */
+        LongStrip,
     }
 
     companion object {
@@ -137,6 +230,10 @@ fun SManga.copy(
     // KMK -->
     memo: JsonObject = this.memo,
     // KMK <--
+    banner: String? = this.banner,
+    contentRating: SManga.ContentRating? = this.contentRating,
+    trackers: Map<SManga.Tracker, String> = this.trackers,
+    readingMode: SManga.ReadingMode? = this.readingMode,
 ) = SManga.create().also {
     it.url = url
     it.title = title
@@ -155,6 +252,10 @@ fun SManga.copy(
     // KMK -->
     it.memo = memo
     // KMK <--
+    it.banner = banner
+    it.contentRating = contentRating
+    it.trackers = trackers
+    it.readingMode = readingMode
 }
 // SY <--
 

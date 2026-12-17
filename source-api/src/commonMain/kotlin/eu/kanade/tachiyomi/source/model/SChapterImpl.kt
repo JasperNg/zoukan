@@ -28,4 +28,6 @@ class SChapterImpl : SChapter {
     override var memo: JsonObject = JsonObject.EMPTY
 
     override var thumbnail: SChapter.Thumbnail? = null
+
+    override var hasMusic: Boolean = false
 }

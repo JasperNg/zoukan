@@ -16,6 +16,28 @@ open class Page(
     @Transient var uri: Uri? = null, // Deprecated but can't be deleted due to extensions
 ) : ProgressListener {
 
+    /**
+     * Key of the music playing on this page, not a url that expires. Consecutive pages with the same key are one
+     * track, `null` is silence.
+     *
+     * @see SChapter.hasMusic
+     * @since tachiyomix 1.7
+     */
+    var musicKey: String? = null
+
+    /**
+     * Creates a page without legacy [index] and [uri] fields.
+     *
+     * @since tachiyomix 1.7
+     */
+    constructor(
+        url: String = "",
+        imageUrl: String? = null,
+        musicKey: String? = null,
+    ) : this(index = 0, url = url, imageUrl = imageUrl, uri = null) {
+        this.musicKey = musicKey
+    }
+
     val number: Int
         get() = index + 1
 

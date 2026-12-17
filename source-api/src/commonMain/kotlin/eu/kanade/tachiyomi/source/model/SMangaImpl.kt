@@ -38,6 +38,14 @@ class SMangaImpl : SManga {
 
     override var memo: JsonObject = JsonObject.EMPTY
 
+    override var banner: String? = null
+
+    override var contentRating: SManga.ContentRating? = null
+
+    override var trackers: Map<SManga.Tracker, String> = emptyMap()
+
+    override var readingMode: SManga.ReadingMode? = null
+
     // SY -->
     override val originalTitle: String
         get() = title

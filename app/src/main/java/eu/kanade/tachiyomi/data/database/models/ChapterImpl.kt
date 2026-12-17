@@ -27,6 +27,8 @@ class ChapterImpl : Chapter {
 
     override var thumbnail: SChapter.Thumbnail? = null
 
+    override var hasMusic: Boolean = false
+
     override var read: Boolean = false
 
     override var bookmark: Boolean = false

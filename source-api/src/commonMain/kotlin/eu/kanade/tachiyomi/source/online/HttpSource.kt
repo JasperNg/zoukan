@@ -509,6 +509,15 @@ abstract class HttpSource : CatalogueSource {
     }
 
     /**
+     * Returns the request for the music of [Page.musicKey].
+     *
+     * @since tachiyomix 1.7
+     */
+    protected open suspend fun musicRequest(page: Page): Request {
+        return GET(page.musicKey!!, headers)
+    }
+
+    /**
      * Assigns the url of the chapter without the scheme and domain. It saves some redundancy from
      * database and the urls could still work after a domain change.
      *

@@ -83,12 +83,12 @@ class ExtensionStoreSafetyTest {
 
     @Test
     fun `stores and extension downloads must use https`() {
-        val https = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/repo.json"
+        val https = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
         requireSecureStoreUrl(https) shouldBe https
         requireSecureStoreUrl("http://localhost:8080/index.min.json") shouldBe "http://localhost:8080/index.min.json"
         requireSecureStoreUrl("http://127.0.0.1/repo.json") shouldBe "http://127.0.0.1/repo.json"
         listOf(
-            "http://raw.githubusercontent.com/keiyoushi/extensions/repo/repo.json",
+            "http://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb",
             "http://localhost.evil.example/repo.json",
             "ftp://example.org/repo.json",
             "file:///tmp/repo.json",

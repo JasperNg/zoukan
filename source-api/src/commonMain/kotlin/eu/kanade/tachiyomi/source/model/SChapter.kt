@@ -36,6 +36,14 @@ interface SChapter : Serializable {
     var date_upload: Long
 
     /**
+     * Whether the chapter has background music.
+     *
+     * @see Page.musicKey
+     * @since tachiyomix 1.7
+     */
+    var hasMusic: Boolean
+
+    /**
      * Extra metadata associated with the chapter.
      *
      * The JSON object is not visible to users and intended for internal or source-specific
@@ -56,6 +64,7 @@ interface SChapter : Serializable {
         scanlators = other.scanlators
         memo = other.memo
         thumbnail = other.thumbnail
+        hasMusic = other.hasMusic
     }
 
     /**
