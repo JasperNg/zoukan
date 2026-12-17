@@ -49,6 +49,7 @@ import zoukan.desktop.app.CrashReporter
 import zoukan.desktop.app.ServiceScope
 import zoukan.desktop.app.SystemEffects
 import zoukan.desktop.app.Toasts
+import zoukan.desktop.app.Version
 import zoukan.desktop.browser.BrowserWindow
 import zoukan.desktop.browser.JcefRuntime
 import zoukan.desktop.compat.localized
@@ -60,7 +61,10 @@ import zoukan.i18n.desktop.check_for_updates_automatically
 import zoukan.i18n.desktop.checking
 import zoukan.i18n.desktop.could_not_open_the_installer
 import zoukan.i18n.desktop.could_not_open_the_page
+import zoukan.i18n.desktop.could_not_restart_for_update
 import zoukan.i18n.desktop.crash_logs
+import zoukan.i18n.desktop.download_updates_automatically
+import zoukan.i18n.desktop.download_updates_automatically_summary
 import zoukan.i18n.desktop.downloading_of_mb
 import zoukan.i18n.desktop.drag_zoukan_to_applications
 import zoukan.i18n.desktop.include_test_releases
@@ -78,11 +82,13 @@ import zoukan.i18n.desktop.open_the_log_folder
 import zoukan.i18n.desktop.release_notes_for_zoukan
 import zoukan.i18n.desktop.releases_from_github_com
 import zoukan.i18n.desktop.releases_marked_as_pre_release_on
+import zoukan.i18n.desktop.restart_to_update
 import zoukan.i18n.desktop.saved_newest
 import zoukan.i18n.desktop.source_code
 import zoukan.i18n.desktop.try_again
 import zoukan.i18n.desktop.update_no_checksum
 import zoukan.i18n.desktop.update_no_installer
+import zoukan.i18n.desktop.update_ready_to_restart
 import zoukan.i18n.desktop.zoukan
 import zoukan.i18n.desktop.zoukan_is_the_newest_version
 import zoukan.i18n.desktop.zoukan_log_has_what_zoukan_logged
@@ -106,6 +112,13 @@ fun LazyListScope.aboutSettings() {
     }
     item(key = "about-auto-update") {
         SwitchPreference(localized(DMR.strings.check_for_updates_automatically), Updates.autoCheck(), localized(DMR.strings.once_a_day_while_zoukan_runs))
+    }
+    item(key = "about-auto-download") {
+        SwitchPreference(
+            localized(DMR.strings.download_updates_automatically),
+            Updates.autoDownload(),
+            localized(DMR.strings.download_updates_automatically_summary),
+        )
     }
     item(key = "about-prereleases") {
         SwitchPreference(localized(DMR.strings.include_test_releases), Updates.includePrereleases(), localized(DMR.strings.releases_marked_as_pre_release_on))
@@ -209,11 +222,12 @@ private fun UpdateRow() {
             is UpdateChecker.Result.Failed -> r.message
             is UpdateChecker.Result.Available -> buildString {
                 val available = localized(DMR.strings.is_available, r.release.name)
+                val hasHotUpdate = Updates.canHotUpdate(r.release) && r.release.hotUpdate?.manifest?.sha256 != null
                 append(
                     when {
+                        hasHotUpdate || r.release.asset?.sha256 != null -> available
                         r.release.asset == null -> localized(DMR.strings.update_no_installer, available, Platform.id)
-                        r.release.asset?.sha256 == null -> localized(DMR.strings.update_no_checksum, available)
-                        else -> available
+                        else -> localized(DMR.strings.update_no_checksum, available)
                     },
                 )
                 r.release.notes.lines().filter { it.isNotBlank() }.take(8).takeIf { it.isNotEmpty() }?.let {
@@ -221,13 +235,19 @@ private fun UpdateRow() {
                 }
             }
         }
-        is UpdateStates.State.Downloading ->
-            localized(DMR.strings.downloading_of_mb, s.release.asset?.name, s.read shr 20, s.total shr 20)
+        is UpdateStates.State.Downloading -> {
+            val downloadingName = s.release.hotUpdate?.takeIf { Updates.canHotUpdate(s.release) }?.appArchive?.name
+                ?: s.release.asset?.name
+                ?: s.release.name
+            localized(DMR.strings.downloading_of_mb, downloadingName, s.read shr 20, s.total shr 20)
+        }
         is UpdateStates.State.Downloaded ->
             localized(
                 if (Platform.current == Platform.WINDOWS) DMR.strings.installing_closes_zoukan else DMR.strings.drag_zoukan_to_applications,
                 localized(DMR.strings.is_downloaded, s.release.name),
             )
+        is UpdateStates.State.ReadyToRestart ->
+            localized(DMR.strings.update_ready_to_restart, s.release.name)
         is UpdateStates.State.Failed -> s.message
     }
     SettingRow(
@@ -239,8 +259,10 @@ private fun UpdateRow() {
         when (val s = state) {
             UpdateStates.State.Checking, is UpdateStates.State.Downloading -> CircularProgressIndicator(Modifier.size(24.dp))
             is UpdateStates.State.Result -> (s.result as? UpdateChecker.Result.Available)?.release?.let { release ->
+                val canDownload = (Updates.canHotUpdate(release) && release.hotUpdate?.manifest?.sha256 != null) ||
+                    release.asset?.sha256 != null
                 // Without a checksum the download is refused, so it is not offered
-                if (release.asset?.sha256 != null) {
+                if (canDownload) {
                     TextButton(onClick = { AppScope.launch { Updates.download(release) } }) { Text(localized(MR.strings.action_download)) }
                 }
                 if (release.pageUrl.isNotBlank()) {
@@ -248,8 +270,10 @@ private fun UpdateRow() {
                 }
             }
             is UpdateStates.State.Failed -> s.release?.let { release ->
+                val canRetry = (Updates.canHotUpdate(release) && release.hotUpdate?.manifest?.sha256 != null) ||
+                    release.asset?.sha256 != null
                 // Trying again cannot help when the release has no checksum
-                if (release.asset?.sha256 != null) {
+                if (canRetry) {
                     TextButton(onClick = { AppScope.launch { Updates.download(release) } }) { Text(localized(DMR.strings.try_again)) }
                 }
                 if (release.pageUrl.isNotBlank()) {
@@ -260,29 +284,77 @@ private fun UpdateRow() {
                 CircularProgressIndicator(Modifier.size(24.dp))
             } else {
                 TextButton(onClick = {
-                    if (installStarting || Updates.installing.value) return@TextButton
-                    installStarting = true
-                    // Off-EDT on ServiceScope (not AppScope, so AppShutdown.runForApp on Windows does not deadlock waiting for itself)
-                    ServiceScope.launch(Dispatchers.IO) {
-                        try {
-                            SystemEffects.current.installUpdate(
-                                s.file,
-                                prepareExit = { prepareForUpdateExit() },
-                                quit = { SystemEffects.current.exit(0) },
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            e.rethrowIfFatal()
-                            Toasts.error(localized(DMR.strings.could_not_open_the_installer), e)
-                        } finally {
-                            installStarting = false
-                        }
+                    launchUpdateAction(
+                        errorMessage = { localized(DMR.strings.could_not_open_the_installer) },
+                        isStarting = { installStarting },
+                        setStarting = { installStarting = it },
+                    ) {
+                        SystemEffects.current.installUpdate(
+                            s.file,
+                            prepareExit = { prepareForUpdateExit() },
+                            quit = { SystemEffects.current.exit(0) },
+                        )
                     }
                 }) { Text(localized(MR.strings.action_install)) }
             }
+            is UpdateStates.State.ReadyToRestart -> if (installing) {
+                CircularProgressIndicator(Modifier.size(24.dp))
+            } else {
+                TextButton(onClick = {
+                    launchRestartForUpdate(
+                        s.version,
+                        isStarting = { installStarting },
+                        setStarting = { installStarting = it },
+                    )
+                }) { Text(localized(DMR.strings.restart_to_update)) }
+            }
             else -> Unit
         }
+    }
+}
+
+private fun launchUpdateAction(
+    errorMessage: () -> String,
+    isStarting: () -> Boolean,
+    setStarting: (Boolean) -> Unit,
+    action: () -> Unit,
+) {
+    if (isStarting() || Updates.installing.value) return
+    setStarting(true)
+    // Off-EDT on ServiceScope (not AppScope, so AppShutdown.runForApp on Windows does not deadlock waiting for itself)
+    ServiceScope.launch(Dispatchers.IO) {
+        try {
+            action()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            e.rethrowIfFatal()
+            Toasts.error(errorMessage(), e)
+        } finally {
+            setStarting(false)
+        }
+    }
+}
+
+/**
+ * Restarts the app into a staged hot update for [version] off the EDT while guarding against
+ * concurrent restart/install clicks.
+ */
+internal fun launchRestartForUpdate(
+    version: Version,
+    isStarting: () -> Boolean,
+    setStarting: (Boolean) -> Unit,
+) {
+    launchUpdateAction(
+        errorMessage = { localized(DMR.strings.could_not_restart_for_update) },
+        isStarting = isStarting,
+        setStarting = setStarting,
+    ) {
+        SystemEffects.current.restartForUpdate(
+            version,
+            prepareExit = { prepareForUpdateExit() },
+            quit = { SystemEffects.current.exit(0) },
+        )
     }
 }
 

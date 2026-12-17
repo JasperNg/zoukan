@@ -35,6 +35,12 @@ Temurin 21 works too).
 Zoukan's version floor is `zoukan.versionFloor` in `gradle.properties` (MAJOR.MINOR.PATCH, MAJOR
 from 1 to 255). It is separate from the Android app's version, which extensions still see.
 
+`zoukan.hostVersion` in `gradle.properties` tracks the version of the native host shell (the
+`jpackage` app image, bundled JDK 21 runtime, JVM flags, and `zoukan-launcher.jar`). Bump
+`zoukan.hostVersion` **only** when the bundled JDK, JVM flags, native launcher, or `jpackage` layout
+changes. Hot updates compare the release's `minHostVersion` against the installed `hostVersion` to
+decide whether an in-place JAR update can run or whether the user must install the full MSI or DMG.
+
 Compose Multiplatform's Gradle plugin is not used: its `compose` extension clashes with the
 upstream `compose` version catalog. `desktop/packaging.gradle.kts` calls jlink and jpackage itself.
 
@@ -55,7 +61,11 @@ a new Linux image must still ship the `compileSdk` platform.
 
 The version bumps PATCH over the newest `desktop-v*` tag (1.0.2, then 1.0.3, ...) and is passed to
 Gradle as `-Pzoukan.version`. `zoukan.versionFloor` in `gradle.properties` is the floor: raise it
-there (to 1.1.0, say) and the next release uses that version, then bumps from it. The release
+there (to 1.1.0, say) and the next release uses that version, then bumps from it. `zoukan.hostVersion`
+in `gradle.properties` is baked into the host shell (`zoukan-build.properties` / launcher metadata)
+and only needs bumping when the bundled JDK, JVM flags, native launcher, or `jpackage` layout
+changes. Each release publishes both the platform installers (`.msi` and `.dmg`) and the split
+hot-update bundle (`manifest.json`, `app.zip`, `deps.zip`), all signed with Ed25519. The release
 notes list the merged pull requests since the previous release.
 
 These installers are unsigned on purpose: the project does not sign its builds, so no signing
@@ -152,21 +162,52 @@ never built or tagged by hand.
 
 Settings > About checks the GitHub releases of `JasperNg/zoukan` (`-Pzoukan.releaseRepo=owner/name`
 at build time changes it) for the newest `desktop-v*` tag above the running version, once a day
-while Zoukan runs and on demand. It notifies once per new version, downloads the installer for the
-platform (checking the SHA-256 GitHub lists) into `<data>/updates`, and opens it: on Windows the
-MSI upgrades Zoukan, which quits first; on macOS the DMG opens to drag Zoukan to Applications.
+while Zoukan runs and on demand.
+
+### Split bootstrapper and hot updates
+
+Installed builds use a split bootstrapper layout:
+
+- The native `jpackage` entry point launches `zoukan-launcher.jar` against the initial application
+  and library JARs packaged under `bundled/` inside the app image.
+- Each release publishes a hot-update bundle alongside the full installers: `manifest.json`,
+  `app.zip` (Zoukan's own JARs), and `deps.zip` (runtime dependencies), each with a detached
+  Ed25519 signature (`<file>.sig`).
+- **Automatic background staging and delta JAR reuse**: when "Download updates automatically" is
+  enabled (or when downloading from Settings > About) and the release's `minHostVersion` is less
+  than or equal to the installed `zoukan.hostVersion`, Zoukan stages the hot update into the user's
+  data folder. Unchanged dependency JARs already present in `bundled/` or previously staged
+  versions are reused by SHA-256 (delta JAR reuse), so releases that do not change dependencies only
+  download `manifest.json` and `app.zip`. Once staged, Zoukan prompts **Restart to update** in the
+  navigation rail, the top status banner, and Settings > About.
+- **Launch-time verification, trial boot, and automatic rollback**: restarting (or starting Zoukan
+  next) lets `zoukan-launcher.jar` wait for the exiting process (`--wait-pid <pid>`), verify the
+  staged `manifest.json.sig` with the built-in Ed25519 public key and every JAR's SHA-256 against the
+  manifest, and launch `zoukan.desktop.MainKt` in a trial boot (`zoukan.hotUpdate.trialVersion`).
+  Once the main window opens (or `selftest` succeeds), Zoukan confirms the boot; if the new version
+  fails to start across repeated attempts before confirmation, the launcher automatically rolls back
+  to the previous confirmed version (or `bundled/`).
+- **Full MSI/DMG fallback**: when `minHostVersion > hostVersion` (for example after a bundled JDK,
+  JVM flag, native launcher, or `jpackage` layout change), or when no compatible hot-update bundle
+  is available, Zoukan falls back to downloading the platform installer (checking GitHub's SHA-256
+  and the Ed25519 release signature) into `<data>/updates` and opening it: on Windows the MSI
+  upgrades Zoukan, which quits first; on macOS the DMG opens to drag Zoukan to Applications.
 
 ### What an update must pass
 
-Before the installer is opened, and again when Install is clicked:
+Before a hot update is activated by `zoukan-launcher.jar`, or before a full installer is opened and
+again when Install is clicked:
 
-- GitHub must list a SHA-256 for the asset, and the download must match it.
-- The release must carry the installer's detached release signature, `<installer name>.sig`, and
-  it must verify under the key built into the app (see "The release signature" below). A missing
-  or wrong signature is refused, whatever the SHA-256 says.
-- When the running app carries a code signature, the installer must be signed by the same
-  publisher: the same signer certificate public key on Windows (`Get-AuthenticodeSignature` must
-  say `Valid`; the check hashes the certificate's public key and compares the hashes), the same
+- For a hot-update bundle, `manifest.json.sig` (and asset `.sig` signatures) must verify under the
+  built-in Ed25519 release key, and every staged JAR must match the SHA-256 recorded in the
+  verified manifest.
+- For a full installer, GitHub must list a SHA-256 for the asset, and the download must match it.
+- The release must carry the detached release signature, `<asset name>.sig`, and it must verify
+  under the key built into the app (see "The release signature" below). A missing or wrong
+  signature is refused, whatever the SHA-256 says.
+- When the running app carries a code signature, a fallback full installer must be signed by the
+  same publisher: the same signer certificate public key on Windows (`Get-AuthenticodeSignature`
+  must say `Valid`; the check hashes the certificate's public key and compares the hashes), the same
   Developer ID team on macOS (`codesign --verify --strict`). A renewed certificate that reuses
   the key pair passes, so renewals do not interrupt updates. **A certificate with another key or
   subject, or another Apple team, does not**: users on the old publisher's builds must then
@@ -176,19 +217,21 @@ Before the installer is opened, and again when Install is clicked:
   readable signature is treated as tampered: its updates are refused rather than falling back to
   the SHA-256 alone.
 - A release built without a signing certificate (like a development build, and Linux) has no
-  publisher to compare with and checks only the SHA-256, logging a warning: updates go ahead.
-  Users on unsigned builds keep updating this way even after releases start being signed.
+  publisher to compare with and checks only the SHA-256 for full installers, logging a warning:
+  updates go ahead. Users on unsigned builds keep updating this way even after releases start being
+  signed.
 
 ### The release signature
 
 The installers are not OS-signed, and GitHub's SHA-256 comes from the same release as the
 installer, so anyone who can publish a release controls both. The release job therefore signs
-every installer with Ed25519 and publishes the signature next to it as `<installer name>.sig` (64
-raw bytes). What is signed is the text `zoukan-release-v1`, the installer's file name and its
-SHA-256 in lower-case hex, each on its own line; the app recomputes the SHA-256 of the file it
-downloaded. The public key is `desktop/src/main/resources/zoukan-release-key.pem`, compiled into
-the app; the private key is the repository secret `ZOUKAN_RELEASE_SIGNING_KEY` (PEM), read only by
-the `release` job, which fails without it and checks each signature against the public key before
+every installer and hot-update artifact (`manifest.json`, `app.zip`, `deps.zip`) with Ed25519 and
+publishes the signature next to it as `<asset name>.sig` (64 raw bytes). What is signed is the text
+`zoukan-release-v1`, the asset's file name and its SHA-256 in lower-case hex, each on its own line;
+the app and launcher recompute the SHA-256 of the files they downloaded. The public key is
+`desktop/src/main/resources/zoukan-release-key.pem`, compiled into the app and `zoukan-launcher.jar`;
+the private key is the repository secret `ZOUKAN_RELEASE_SIGNING_KEY` (PEM), read only by the
+`release` job, which fails without it and checks each signature against the public key before
 publishing. Apps built before this check do not look at the signature and keep updating.
 
 To rotate the key: make a new Ed25519 key pair, replace the secret, and commit the new public key.

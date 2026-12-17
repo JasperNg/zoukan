@@ -40,6 +40,12 @@ val zoukanVersion: String = providers.gradleProperty("zoukan.version").orNull?.t
     }
     ?: zoukanVersionFloor
 
+/** Host bootstrapper compatibility version, read by zoukanBuildInfo and packaging.gradle.kts. */
+val zoukanHostVersion: Int = providers.gradleProperty("zoukan.hostVersion").orNull?.trim()
+    ?.toIntOrNull()
+    ?.takeIf { it >= 1 }
+    ?: throw GradleException("gradle.properties must set zoukan.hostVersion to a positive integer")
+
 kotlin {
     compilerOptions {
         freeCompilerArgs.addAll(
@@ -154,6 +160,7 @@ val zoukanSignedRelease = objects.property<Boolean>().convention(false)
 val zoukanBuildInfo = tasks.register("zoukanBuildInfo") {
     val output = layout.buildDirectory.dir("generated/zoukan-build-info")
     val version = zoukanVersion
+    val hostVersion = zoukanHostVersion
     val repo = providers.gradleProperty("zoukan.releaseRepo").orElse("JasperNg/zoukan")
     // Whether this OS's packaging signs the app (packaging.gradle.kts, applied below, decides);
     // the update check reads it to tell an unsigned release from a signed one that lost its
@@ -162,13 +169,16 @@ val zoukanBuildInfo = tasks.register("zoukanBuildInfo") {
     // (below), and the task itself never reads the project.
     val signedRelease = zoukanSignedRelease
     inputs.property("version", version)
+    inputs.property("hostVersion", hostVersion)
     inputs.property("repo", repo)
     inputs.property("signedRelease", signedRelease)
     outputs.dir(output)
     doLast {
         output.get().file("zoukan-build.properties").asFile.apply {
             parentFile.mkdirs()
-            writeText("version=$version\nreleaseRepo=${repo.get()}\nsignedRelease=${signedRelease.get()}\n")
+            writeText(
+                "version=$version\nhostVersion=$hostVersion\nreleaseRepo=${repo.get()}\nsignedRelease=${signedRelease.get()}\n",
+            )
         }
     }
 }
@@ -225,6 +235,16 @@ val syncAppSharedTests = tasks.register<Sync>("syncAppSharedTests") {
 sourceSets.test {
     kotlin.srcDir(syncAppSharedTests)
 }
+val launcher = sourceSets.create("launcher") {
+    java.setSrcDirs(listOf("src/launcher/java"))
+    kotlin.setSrcDirs(emptyList<Any>())
+    resources.setSrcDirs(emptyList<Any>())
+    compileClasspath = files()
+    runtimeClasspath = files()
+}
+tasks.named<JavaCompile>(launcher.compileJavaTaskName) {
+    options.release.set(21)
+}
 val testStandins = sourceSets.create("testStandins") {
     compileClasspath += sourceSets.main.get().output + configurations.testCompileClasspath.get()
 }
@@ -237,8 +257,8 @@ kotlin {
     target.compilations.getByName("test").associateWith(target.compilations.getByName("tools"))
 }
 sourceSets.test {
-    compileClasspath += testStandins.output + tools.output + tools.runtimeClasspath
-    runtimeClasspath += testStandins.output + tools.output + tools.runtimeClasspath
+    compileClasspath += testStandins.output + tools.output + tools.runtimeClasspath + launcher.output
+    runtimeClasspath += testStandins.output + tools.output + tools.runtimeClasspath + launcher.output
 }
 
 // The Android dispatcher is declared for Android targets only. Its MainDispatcherFactory outranks
@@ -358,6 +378,7 @@ application {
 // app, MSI and DMG with jpackage, and signs and notarizes them. (Compose's own Gradle plugin
 // cannot be used here: its "compose" extension clashes with the upstream "compose" catalog.)
 extra["zoukanVersion"] = zoukanVersion
+extra["zoukanHostVersion"] = zoukanHostVersion
 extra["zoukanJvmFlags"] = jvmFlags
 apply(from = "packaging.gradle.kts")
 zoukanSignedRelease.set(extra["zoukanSignedRelease"] == true)

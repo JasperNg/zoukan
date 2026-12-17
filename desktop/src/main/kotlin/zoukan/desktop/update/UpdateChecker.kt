@@ -17,6 +17,7 @@ import zoukan.desktop.compat.localized
 import zoukan.desktop.secrets.SecretStore
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.could_not_use_the_secret_store
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
@@ -45,6 +46,12 @@ class UpdateChecker(
         data class Failed(val message: String, val rateLimited: Boolean = false) : Result
     }
 
+    data class HotUpdateAssets(
+        val manifest: Asset,
+        val appArchive: Asset,
+        val depsArchive: Asset? = null,
+    )
+
     data class Release(
         val version: Version,
         val tag: String,
@@ -53,6 +60,8 @@ class UpdateChecker(
         val pageUrl: String,
         /** The installer for this platform, or null when the release has none */
         val asset: Asset?,
+        /** The hot-update manifest and JAR archives for this platform, or null when unavailable */
+        val hotUpdate: HotUpdateAssets? = null,
     )
 
     data class Asset(
@@ -153,6 +162,8 @@ class UpdateChecker(
         kotlin.Result.failure(e)
     }
 
+    internal fun readTokenOrNull(): String? = readToken().getOrNull()
+
     /**
      * Reports a secret-store read failure alongside a 404 when a token could not be read; returns
      * null when the store was readable (whether or not a token was present).
@@ -166,12 +177,20 @@ class UpdateChecker(
      * Downloads the installer to [dir], checking its SHA-256 when GitHub lists one, and returns the
      * file. [progress] gets bytes read and the total.
      */
-    suspend fun download(asset: Asset, dir: File, progress: (Long, Long) -> Unit = { _, _ -> }): File = withContext(Dispatchers.IO) {
+    suspend fun download(asset: Asset, dir: File, progress: (Long, Long) -> Unit = { _, _ -> }): File =
+        downloadWithToken(asset, dir, readToken().getOrNull(), progress)
+
+    internal suspend fun downloadWithToken(
+        asset: Asset,
+        dir: File,
+        token: String?,
+        progress: (Long, Long) -> Unit = { _, _ -> },
+    ): File = withContext(Dispatchers.IO) {
         dir.mkdirs()
         val target = File(dir, asset.name)
         val partial = File(dir, "${asset.name}.part")
         // The asset's API URL redirects to storage; OkHttp drops the token on that other host
-        val request = assetRequest(asset.apiUrl).build()
+        val request = assetRequest(asset.apiUrl, token).build()
         val context = coroutineContext
         try {
             downloadTo(request, partial, asset, progress) { context.ensureActive() }
@@ -189,14 +208,59 @@ class UpdateChecker(
     }
 
     /**
+     * Downloads [asset] into memory (up to [maxBytes] bytes), checking its SHA-256 when GitHub lists one.
+     */
+    suspend fun downloadBytes(asset: Asset, maxBytes: Long): ByteArray =
+        downloadBytesWithToken(asset, maxBytes, readToken().getOrNull())
+
+    internal suspend fun downloadBytesWithToken(asset: Asset, maxBytes: Long, token: String?): ByteArray = withContext(Dispatchers.IO) {
+        require(maxBytes >= 0) { "maxBytes must be non-negative: $maxBytes" }
+        val request = assetRequest(asset.apiUrl, token).build()
+        val context = coroutineContext
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            val body = response.body
+            val contentLength = body.contentLength()
+            if (contentLength > maxBytes) {
+                throw IOException("${asset.name} is too large ($contentLength bytes)")
+            }
+            val out = ByteArrayOutputStream()
+            val digest = MessageDigest.getInstance("SHA-256")
+            body.byteStream().use { input ->
+                val buffer = ByteArray(16 * 1024)
+                var read = 0L
+                while (true) {
+                    context.ensureActive()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    read += n
+                    if (read > maxBytes) {
+                        throw IOException("${asset.name} is too large (over $maxBytes bytes)")
+                    }
+                    out.write(buffer, 0, n)
+                    digest.update(buffer, 0, n)
+                }
+            }
+            val sha = digest.digest().joinToString("") { "%02x".format(it) }
+            if (asset.sha256 != null && !sha.equals(asset.sha256, ignoreCase = true)) {
+                throw IOException("The download is damaged (SHA-256 does not match)")
+            }
+            out.toByteArray()
+        }
+    }
+
+    /**
      * Downloads the detached release signature of [asset] to `<name>.sig` in [dir], or returns null
      * when the release lists none. The signature is 64 bytes; a larger body is refused.
      */
-    suspend fun downloadSignature(asset: Asset, dir: File): File? = withContext(Dispatchers.IO) {
+    suspend fun downloadSignature(asset: Asset, dir: File): File? =
+        downloadSignatureWithToken(asset, dir, readToken().getOrNull())
+
+    internal suspend fun downloadSignatureWithToken(asset: Asset, dir: File, token: String?): File? = withContext(Dispatchers.IO) {
         val url = asset.signatureApiUrl ?: return@withContext null
         dir.mkdirs()
         val target = File(dir, asset.name + ".sig")
-        val request = assetRequest(url).build()
+        val request = assetRequest(url, token).build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body
@@ -248,13 +312,13 @@ class UpdateChecker(
      * token is attached to it, so only an https address on the API host is accepted: no request is
      * made, and no token sent, for anything else.
      */
-    private fun assetRequest(url: String): Request.Builder {
+    private fun assetRequest(url: String, token: String?): Request.Builder {
         val asset = url.toHttpUrlOrNull()
         val api = apiUrl.toHttpUrl()
-        if (asset == null || !asset.isHttps || !asset.host.equals(api.host, ignoreCase = true)) {
+        if (asset == null || !asset.isHttps || !asset.host.equals(api.host, ignoreCase = true) || asset.port != api.port) {
             throw IOException("The release names an unexpected download address; get the update from the release page instead")
         }
-        return request(url).header("Accept", "application/octet-stream")
+        return request(url, token).header("Accept", "application/octet-stream")
     }
 
     private fun request(url: String, token: String? = this.token) = Request.Builder().url(url)
@@ -321,20 +385,40 @@ class UpdateChecker(
                         name = release.name?.takeIf { it.isNotBlank() } ?: "Zoukan $version",
                         notes = release.body.orEmpty(),
                         pageUrl = release.htmlUrl,
-                        asset = installerFor(release.assets, platform)?.let { installer ->
-                            Asset(
-                                installer.name,
-                                installer.url,
-                                installer.size,
-                                installer.digest?.takeIf { d -> d.startsWith("sha256:") }?.removePrefix("sha256:"),
-                                release.assets.firstOrNull { it.name == installer.name + ".sig" }?.url,
-                            )
-                        },
+                        asset = installerFor(release.assets, platform)?.let { toAsset(it, release.assets) },
+                        hotUpdate = hotUpdateFor(release.assets, platform),
                     )
                 }
 
         /** A plain file name: the installer is saved under it, so no folders or odd characters. */
         private val SAFE_NAME = Regex("[A-Za-z0-9][A-Za-z0-9._+ ()-]{0,150}")
+
+        internal fun hotUpdatePlatformId(platform: Platform, currentPlatformId: String = Platform.id): String? = when (platform) {
+            Platform.WINDOWS -> "windows-x64".takeIf { platform != Platform.current || currentPlatformId == "windows-x64" }
+            Platform.MACOS -> "macos-arm64".takeIf { platform != Platform.current || currentPlatformId == "macos-arm64" }
+            Platform.LINUX -> null
+        }
+
+        private fun toAsset(asset: GithubAsset, all: List<GithubAsset>): Asset = Asset(
+            asset.name,
+            asset.url,
+            asset.size,
+            asset.digest?.takeIf { d -> d.startsWith("sha256:") }?.removePrefix("sha256:"),
+            all.firstOrNull { it.name == asset.name + ".sig" }?.url,
+        )
+
+        private fun hotUpdateFor(all: List<GithubAsset>, platform: Platform): HotUpdateAssets? {
+            val platformId = hotUpdatePlatformId(platform) ?: return null
+            val safe = all.filter { it.name.matches(SAFE_NAME) }
+            val manifest = safe.firstOrNull { it.name.endsWith("-$platformId-manifest.json", ignoreCase = true) } ?: return null
+            val appArchive = safe.firstOrNull { it.name.endsWith("-$platformId-app.zip", ignoreCase = true) } ?: return null
+            val depsArchive = safe.firstOrNull { it.name.endsWith("-$platformId-deps.zip", ignoreCase = true) }
+            return HotUpdateAssets(
+                manifest = toAsset(manifest, all),
+                appArchive = toAsset(appArchive, all),
+                depsArchive = depsArchive?.let { toAsset(it, all) },
+            )
+        }
 
         private fun installerFor(all: List<GithubAsset>, platform: Platform): GithubAsset? =
             installerAmong(all.filter { it.name.matches(SAFE_NAME) }, platform)

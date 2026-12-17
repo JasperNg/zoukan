@@ -17,6 +17,7 @@ on:
       - .github/workflows/desktop-build.yml
       - desktop/packaging/**
       - desktop/packaging.gradle.kts
+      - desktop/src/launcher/**
   workflow_dispatch:
     inputs:
       prerelease:
@@ -143,6 +144,12 @@ jobs:
           path: desktop/build/packaging/installers/*.msi
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zoukan-updates-windows-x64
+          path: desktop/build/packaging/updates/*
+          if-no-files-found: error
+
   macos:
     name: macOS arm64 DMG
     needs: version
@@ -197,6 +204,12 @@ jobs:
           path: desktop/build/packaging/installers/*.dmg
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zoukan-updates-macos-arm64
+          path: desktop/build/packaging/updates/*
+          if-no-files-found: error
+
   release:
     name: Publish the release
     needs: [version, tests, windows, macos]
@@ -232,7 +245,8 @@ jobs:
           # The private key is removed even when signing or checking fails
           trap 'rm -f "$RUNNER_TEMP/release-key.pem"' EXIT
           printf '%s\n' "$ZOUKAN_RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/release-key.pem"
-          for f in installers/*.msi installers/*.dmg; do
+          for f in installers/*.msi installers/*.dmg installers/*-manifest.json installers/*-app.zip installers/*-deps.zip; do
+            [ -f "$f" ] || { echo "::error::missing release artifact: $f"; exit 1; }
             name=$(basename "$f")
             sum=$(sha256sum "$f" | cut -d' ' -f1)
             printf 'zoukan-release-v1\n%s\n%s\n' "$name" "$sum" > "$RUNNER_TEMP/statement"
@@ -253,4 +267,7 @@ jobs:
             args+=(--latest)
           fi
           if [ -n "$previous" ]; then args+=(--notes-start-tag "desktop-v$previous"); fi
-          gh release create "desktop-v$VERSION" installers/*.msi installers/*.dmg installers/*.sig "${args[@]}"
+          gh release create "desktop-v$VERSION" \
+            installers/*.msi installers/*.dmg \
+            installers/*-manifest.json installers/*-app.zip installers/*-deps.zip \
+            installers/*.sig "${args[@]}"

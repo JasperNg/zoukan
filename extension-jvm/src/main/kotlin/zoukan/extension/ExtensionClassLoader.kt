@@ -82,7 +82,9 @@ class ExtensionClassLoader(
 
     val isClosed: Boolean get() = contents == null
 
-    private val system: ClassLoader = getSystemClassLoader()
+    // Delegate to the host app's class loader (which under the split launcher is the app's
+    // URLClassLoader rather than the bootstrapper's system class loader).
+    private val system: ClassLoader = ExtensionClassLoader::class.java.classLoader ?: getSystemClassLoader()
 
     override fun close() {
         val hook = synchronized(this) {

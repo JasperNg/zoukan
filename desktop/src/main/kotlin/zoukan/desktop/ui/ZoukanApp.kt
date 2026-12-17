@@ -22,7 +22,10 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.SnackbarHost
@@ -68,6 +71,7 @@ import cafe.adriel.voyager.core.model.rememberScreenModel
 import cafe.adriel.voyager.navigator.Navigator
 import cafe.adriel.voyager.transitions.FadeTransition
 import eu.kanade.tachiyomi.network.NetworkHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -75,6 +79,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.data.DatabaseHandler
@@ -108,6 +113,7 @@ import zoukan.desktop.ui.browse.BrowseTab
 import zoukan.desktop.ui.common.AppMessages
 import zoukan.desktop.ui.common.Images
 import zoukan.desktop.ui.common.LocalAppMessages
+import zoukan.desktop.ui.common.Tooltip
 import zoukan.desktop.ui.common.TooltipIf
 import zoukan.desktop.ui.common.WindowBounds
 import zoukan.desktop.ui.common.ZoukanTheme
@@ -120,14 +126,18 @@ import zoukan.desktop.ui.library.LibraryTab
 import zoukan.desktop.ui.more.AppStateBanners
 import zoukan.desktop.ui.more.MoreTab
 import zoukan.desktop.ui.more.SettingsScreen
+import zoukan.desktop.ui.settings.launchRestartForUpdate
 import zoukan.desktop.ui.updates.UpdatesScreenModel
 import zoukan.desktop.ui.updates.UpdatesTab
+import zoukan.desktop.update.HotUpdateStore
+import zoukan.desktop.update.UpdateStates
 import zoukan.desktop.update.Updates
 import zoukan.extension.DesktopExtensionManager
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.a_zoukan_command_is_using_the_data_folder
 import zoukan.i18n.desktop.library_updates_and_downloads_go_on
 import zoukan.i18n.desktop.open_zoukan_to_see_the_details
+import zoukan.i18n.desktop.restart_to_update
 import zoukan.i18n.desktop.zoukan_closed_unexpectedly_last_time_the
 import zoukan.i18n.desktop.zoukan_is_already_running_open_it
 import zoukan.i18n.desktop.zoukan_is_still_running
@@ -321,6 +331,13 @@ fun runZoukanApp() {
                     CrashReporter.previousRunCrashed?.let {
                         delay(1500)
                         Toasts.show(localized(DMR.strings.zoukan_closed_unexpectedly_last_time_the))
+                    }
+                }
+                LaunchedEffect(Unit) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    delay(3_000)
+                    withContext(Dispatchers.IO) {
+                        zoukan.desktop.app.runCatchingCancellable { HotUpdateStore.confirmBootSuccess() }
                     }
                 }
             }
@@ -618,43 +635,74 @@ object HomeScreen : cafe.adriel.voyager.core.screen.Screen {
         LaunchedEffect(tab, newUpdates) {
             if (AppShell.clearsUpdatesBadge(tab, newUpdates)) libraryPreferences.newUpdatesCount().set(0)
         }
+        val updateState by Updates.state.collectAsState()
+        val updatesInstalling by Updates.installing.collectAsState()
+        var restartStarting by remember { mutableStateOf(false) }
         // ZOUKAN <--
         Row(Modifier.fillMaxSize()) {
             // Komikku's tablet rail: tinted with the theme color and its items centered
             Surface(Modifier.fillMaxHeight(), tonalElevation = 3.dp) {
-                Column(
-                    Modifier.fillMaxHeight().widthIn(min = 80.dp).padding(vertical = 4.dp).selectableGroup(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-                ) {
-                    shownTabs.forEach { item ->
-                        val badge = AppShell.railBadge(item, showBadge, newUpdates, extensionUpdates)
-                        // With labels turned off, a tooltip names the tab under the mouse
-                        TooltipIf(!showLabels, item.label) {
-                            NavigationRailItem(
-                                selected = tab == item,
-                                onClick = { tabs.select(item) },
-                                icon = {
-                                    androidx.compose.material3.BadgedBox(
-                                        badge = { if (badge > 0) androidx.compose.material3.Badge { Text(badge.toString()) } },
-                                    ) {
-                                        // Without labels the icon is all there is, so it carries the tab's name
-                                        Icon(
-                                            if (tab == item) item.selectedIcon else item.icon,
-                                            contentDescription = if (showLabels) null else item.label,
+                Box(Modifier.fillMaxHeight().widthIn(min = 80.dp)) {
+                    Column(
+                        Modifier.fillMaxHeight().widthIn(min = 80.dp).padding(vertical = 4.dp).selectableGroup(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                    ) {
+                        shownTabs.forEach { item ->
+                            val badge = AppShell.railBadge(item, showBadge, newUpdates, extensionUpdates)
+                            // With labels turned off, a tooltip names the tab under the mouse
+                            TooltipIf(!showLabels, item.label) {
+                                NavigationRailItem(
+                                    selected = tab == item,
+                                    onClick = { tabs.select(item) },
+                                    icon = {
+                                        androidx.compose.material3.BadgedBox(
+                                            badge = { if (badge > 0) androidx.compose.material3.Badge { Text(badge.toString()) } },
+                                        ) {
+                                            // Without labels the icon is all there is, so it carries the tab's name
+                                            Icon(
+                                                if (tab == item) item.selectedIcon else item.icon,
+                                                contentDescription = if (showLabels) null else item.label,
+                                            )
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            item.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                    }
-                                },
-                                label = {
-                                    Text(
-                                        item.label,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    },
+                                    alwaysShowLabel = showLabels,
+                                )
+                            }
+                        }
+                    }
+                    val ready = updateState as? UpdateStates.State.ReadyToRestart
+                    if (ready != null) {
+                        val restartLabel = localized(DMR.strings.restart_to_update)
+                        Tooltip(
+                            restartLabel,
+                            Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+                        ) {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    launchRestartForUpdate(
+                                        ready.version,
+                                        isStarting = { restartStarting },
+                                        setStarting = { restartStarting = it },
                                     )
                                 },
-                                alwaysShowLabel = showLabels,
-                            )
+                                enabled = !updatesInstalling && !restartStarting,
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                                modifier = Modifier.testTag("rail-restart-update"),
+                            ) {
+                                Icon(Icons.Outlined.SystemUpdateAlt, contentDescription = restartLabel)
+                            }
                         }
                     }
                 }

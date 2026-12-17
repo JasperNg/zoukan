@@ -140,11 +140,33 @@ internal fun runCliCommand(
 }
 
 /**
+ * Removes `--wait-pid <pid>` (or `--wait-pid=<pid>`), which the bootstrapper passes when restarting
+ * after a hot update, before dispatching to the CLI or UI entrypoint.
+ */
+internal fun stripWaitPid(args: Array<String>): Array<String> {
+    if (args.none { it == "--wait-pid" || it.startsWith("--wait-pid=") }) return args
+    val stripped = ArrayList<String>(args.size)
+    var i = 0
+    while (i < args.size) {
+        val arg = args[i]
+        when {
+            arg == "--wait-pid" -> i += if (i + 1 < args.size) 2 else 1
+            arg.startsWith("--wait-pid=") -> i += 1
+            else -> {
+                stripped += arg
+                i += 1
+            }
+        }
+    }
+    return stripped.toTypedArray()
+}
+
+/**
  * Runs one command line and returns its exit code: 0 success, 1 the command failed, 2 bad usage.
  * It does not throw for a failing command, so [main] always reaches its shutdown path.
  */
 internal fun runCommand(args: Array<String>): Int =
-    runCliCommand(args, USAGE, loggerName = "zoukan.cli", defaultCommand = "ui", dispatch = ::dispatch)
+    runCliCommand(stripWaitPid(args), USAGE, loggerName = "zoukan.cli", defaultCommand = "ui", dispatch = ::dispatch)
 
 private fun dispatch(command: String, rest: List<String>): Int {
     return when (command) {

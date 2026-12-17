@@ -382,8 +382,11 @@ object CrashReporter {
 
     private val HS_ERR_NAME = Regex("""hs_err_pid(\d+)\.log""")
 
-    /** The app's main class, as the JVM names it in its crash file (the Gradle run and the installed launcher). */
-    private const val MAIN_CLASS = "zoukan.desktop.MainKt"
+    /** The app's main classes, as the JVM names them in its crash file (Gradle run, split launcher, or packaged app). */
+    private val MAIN_CLASSES = listOf(
+        "zoukan.desktop.MainKt",
+        "zoukan.desktop.launcher.LauncherMain",
+    )
 
     /** One character of a launcher path: not a line break, and not a space that starts another absolute path. */
     private const val PATH_CHAR = """(?:(?!\s(?:/|[a-z]:\\|\\\\))[^\r\n])"""
@@ -423,8 +426,8 @@ object CrashReporter {
      * Whether [file] is a crash file of Zoukan's JVM. Only the first [CRASH_FILE_HEAD_BYTES] are
      * read; a file that cannot be read is not Zoukan's. Never throws. It is Zoukan's when either:
      *
-     * - its `Command Line:` or `java_command:` line names Zoukan's main class, alone, after a
-     *   module (`-m module/zoukan.desktop.MainKt`), and with or without arguments after it; or
+     * - its `Command Line:` or `java_command:` line names Zoukan's main class or split launcher, alone,
+     *   after a module (`-m module/zoukan.desktop.MainKt`), and with or without arguments after it; or
      * - [deadZoukanPid] is the process id of a Zoukan run that ended uncleanly (its `.running-<pid>`
      *   marker was left behind), the file starts like a JVM crash file, its name and its header (if
      *   it has a `pid=`) give that same id, and it has a command line that names no other program:
@@ -459,9 +462,11 @@ object CrashReporter {
 
     private fun commandTokens(command: String): List<String> = command.split(' ', '\t').filter { it.isNotEmpty() }
 
-    /** `zoukan.desktop.MainKt` as a word of [command], or after a module name (`module/zoukan.desktop.MainKt`). */
+    /** `zoukan.desktop.MainKt` or `zoukan.desktop.launcher.LauncherMain` as a word of [command], or after a module name. */
     private fun namesMainClass(command: String): Boolean =
-        commandTokens(command).any { it == MAIN_CLASS || it.endsWith("/$MAIN_CLASS") }
+        commandTokens(command).any { token ->
+            MAIN_CLASSES.any { mainClass -> token == mainClass || token.endsWith("/$mainClass") }
+        }
 
     /**
      * An empty or `<unknown>` command line, or one whose first word is the installed launcher

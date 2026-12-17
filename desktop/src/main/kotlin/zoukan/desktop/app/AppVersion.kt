@@ -18,6 +18,12 @@ object AppVersion {
     /** The GitHub repository whose releases the update check reads, owner/name. */
     val releaseRepo: String get() = properties.getProperty("releaseRepo") ?: "JasperNg/zoukan"
 
+    /** Native/launcher compatibility version; bumped when an update requires a new host installer. */
+    val hostVersion: Int
+        get() = System.getProperty("zoukan.hotUpdate.hostVersion")?.toIntOrNull()?.takeIf { it > 0 }
+            ?: properties.getProperty("hostVersion")?.toIntOrNull()?.takeIf { it > 0 }
+            ?: 1
+
     /** Releases of the desktop app are tagged with this prefix and the version. */
     const val TAG_PREFIX = "desktop-v"
 }

@@ -201,6 +201,45 @@ class ReleaseWorkflowTest {
     }
 
     @Test
+    fun `the release jobs upload, Ed25519-sign, and attach hot-update artifacts alongside installers`() {
+        val build = text(".github/workflows/desktop-build.yml")
+        val problems = mutableListOf<String>()
+        for (platform in listOf("windows", "macos")) {
+            val platformJob = job(build, platform)
+            if ("desktop/build/packaging/updates/*" !in platformJob) {
+                problems += "$platform job does not upload desktop/build/packaging/updates/*"
+            }
+            if ("if-no-files-found: error" !in platformJob.substringAfter("desktop/build/packaging/updates/*")) {
+                problems += "$platform job does not fail if desktop/build/packaging/updates/* is missing"
+            }
+        }
+        val release = job(build, "release")
+        val requiredAssets = listOf(
+            "installers/*.msi",
+            "installers/*.dmg",
+            "installers/*-manifest.json",
+            "installers/*-app.zip",
+            "installers/*-deps.zip",
+        )
+        val signLoop = release.substringAfter("for f in ", "").substringBefore("; do", "")
+        for (pattern in requiredAssets) {
+            if (pattern !in signLoop) {
+                problems += "release job signing loop does not sign $pattern"
+            }
+        }
+        if ("zoukan-release-v1" !in release || "openssl pkeyutl -sign" !in release || "openssl pkeyutl -verify" !in release) {
+            problems += "release job does not Ed25519-sign and verify artifacts with zoukan-release-v1"
+        }
+        val ghReleaseCreate = release.substringAfter("gh release create", "")
+        for (pattern in requiredAssets + "installers/*.sig") {
+            if (pattern !in ghReleaseCreate) {
+                problems += "release job gh release create does not attach $pattern"
+            }
+        }
+        problems.shouldBeEmpty()
+    }
+
+    @Test
     fun `every job runs on a pinned runner image`() {
         val runsOn = Regex("""^\s*runs-on:\s*(\S+)""")
         val matrixOs = Regex("""^\s*os:\s*\[([^\]]+)]""")

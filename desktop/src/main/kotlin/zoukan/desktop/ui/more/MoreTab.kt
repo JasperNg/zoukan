@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.Label
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.GetApp
@@ -26,22 +27,29 @@ import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cafe.adriel.voyager.core.model.rememberScreenModel
 import cafe.adriel.voyager.core.screen.Screen
@@ -88,14 +96,20 @@ import zoukan.desktop.ui.library.UpdateErrorsScreen
 import zoukan.desktop.ui.settings.SettingsCategory
 import zoukan.desktop.ui.settings.SettingsScreenModel
 import zoukan.desktop.ui.settings.SettingsTab
+import zoukan.desktop.ui.settings.launchRestartForUpdate
 import zoukan.desktop.ui.settings.openSettingsCategory
 import zoukan.desktop.ui.stats.StatsScreen
 import zoukan.desktop.ui.updates.UpdatesScreenModel
 import zoukan.desktop.ui.updates.UpdatesTab
+import zoukan.desktop.update.UpdateStates
+import zoukan.desktop.update.Updates
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.could_not_open_the_page
+import zoukan.i18n.desktop.dismiss
 import zoukan.i18n.desktop.paused_remaining
 import zoukan.i18n.desktop.remaining
+import zoukan.i18n.desktop.restart_to_update
+import zoukan.i18n.desktop.update_ready_banner
 
 /**
  * Android's More tab (MoreScreen): the app-wide switches, then the screens that have no tab of their
@@ -281,12 +295,74 @@ fun AppStateBanners(modifier: Modifier = Modifier) {
     val incognito = remember { Injekt.get<Incognito>() }
     val downloadedOnly by preferences.downloadedOnly().collectAsState()
     val incognitoMode by incognito.mode().collectAsState()
+    val updateState by Updates.state.collectAsState()
+    val updatesInstalling by Updates.installing.collectAsState()
+    var dismissedVersion by remember { mutableStateOf<String?>(null) }
+    var restartStarting by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth()) {
         if (downloadedOnly) {
             Banner(localized(MR.strings.label_downloaded_only), MaterialTheme.colorScheme.tertiary, MaterialTheme.colorScheme.onTertiary)
         }
         if (incognitoMode) {
             Banner(localized(MR.strings.pref_incognito_mode), MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
+        }
+        val ready = updateState as? UpdateStates.State.ReadyToRestart
+        if (ready != null && dismissedVersion != ready.version.toString()) {
+            UpdateReadyBanner(
+                ready = ready,
+                restarting = restartStarting || updatesInstalling,
+                onRestart = {
+                    launchRestartForUpdate(
+                        ready.version,
+                        isStarting = { restartStarting },
+                        setStarting = { restartStarting = it },
+                    )
+                },
+                onDismiss = { dismissedVersion = ready.version.toString() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpdateReadyBanner(
+    ready: UpdateStates.State.ReadyToRestart,
+    restarting: Boolean,
+    onRestart: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val versionLabel = ready.release.name.removePrefix("Zoukan ").trim().ifEmpty { ready.version.toString() }
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                localized(DMR.strings.update_ready_banner, versionLabel),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onRestart,
+                enabled = !restarting,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+                modifier = Modifier.testTag("banner-restart-update"),
+            ) {
+                Text(localized(DMR.strings.restart_to_update))
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("banner-dismiss-update"),
+            ) {
+                Icon(Icons.Outlined.Close, contentDescription = localized(DMR.strings.dismiss))
+            }
         }
     }
 }

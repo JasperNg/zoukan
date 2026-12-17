@@ -46,6 +46,13 @@ internal interface SystemEffects {
      */
     fun installUpdate(file: File, prepareExit: () -> Unit, quit: () -> Unit) = installUpdate(file, quit)
 
+    /**
+     * Verifies the staged hot update for [version], runs [prepareExit], relaunches Zoukan, and
+     * exits via [quit].
+     */
+    fun restartForUpdate(version: Version, prepareExit: () -> Unit, quit: () -> Unit) =
+        zoukan.desktop.update.Updates.restartForHotUpdate(version, prepareExit, quit)
+
     /** Ends the process with [code]. */
     fun exit(code: Int)
 
@@ -100,6 +107,9 @@ internal interface SystemEffects {
 
         override fun installUpdate(file: File, prepareExit: () -> Unit, quit: () -> Unit) =
             zoukan.desktop.update.Updates.install(file, prepareExit, quit)
+
+        override fun restartForUpdate(version: Version, prepareExit: () -> Unit, quit: () -> Unit) =
+            zoukan.desktop.update.Updates.restartForHotUpdate(version, prepareExit, quit)
 
         override fun exit(code: Int): Unit = exitProcess(code)
     }

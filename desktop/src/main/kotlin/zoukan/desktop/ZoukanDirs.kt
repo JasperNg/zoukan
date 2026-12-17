@@ -113,6 +113,9 @@ class ZoukanDirs internal constructor(
     val crashes: File by disposable(root, "crashes")
     val updates = File(root, "updates")
 
+    /** Hot-update JARs, manifests, and state read by the launcher. */
+    val hotUpdates = File(localRoot, "app-updates")
+
     /** Folders whose files can be lost without harm and that may hold private activity. */
     internal val disposableFolders: List<File>
         get() = listOf(images, archives, tempFiles, javacppCache, androidCache, logs, crashes, reports)
@@ -237,7 +240,10 @@ class ZoukanDirs internal constructor(
             if (!override.isNullOrBlank()) {
                 return chosen(File(override).absoluteFile, hides, DataFolderSource.OVERRIDE, defaultRoot, portableDir)
             }
-            if (portableDir != null && java.nio.file.Files.isDirectory(portableDir.toPath())) {
+            if (portableDir != null &&
+                java.nio.file.Files.isDirectory(portableDir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                !xyz.nulldev.androidcompat.util.NoFollowDelete.isLink(portableDir.toPath())
+            ) {
                 return chosen(portableDir.absoluteFile.normalize(), hides, DataFolderSource.PORTABLE, defaultRoot, portableDir)
             }
             val notes = mutableListOf<String>()

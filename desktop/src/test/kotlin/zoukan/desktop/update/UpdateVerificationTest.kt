@@ -28,6 +28,9 @@ class TestReleaseKey {
             Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(pair.public.encoded) +
             "\n-----END PUBLIC KEY-----\n"
 
+    /** Public key PEM for test verifiers and launcher configs. */
+    internal val publicKeyPem: String get() = pem
+
     /** Checks with this key as a packaged build would: no key, or a wrong one, is a rejection. */
     val verifier: ReleaseSignature get() = ReleaseSignature(pem, packaged = true)
 

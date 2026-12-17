@@ -22,10 +22,15 @@
 //            profile) or ZOUKAN_NOTARY_APPLE_ID + ZOUKAN_NOTARY_PASSWORD + ZOUKAN_NOTARY_TEAM_ID
 // Each also works as a Gradle property: zoukan.windows.signPfx, zoukan.mac.signIdentity, and so on.
 
+import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import java.net.URI
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 val zoukanVersion = extra["zoukanVersion"] as String
+val zoukanHostVersion = extra["zoukanHostVersion"] as Int
 
 @Suppress("UNCHECKED_CAST")
 val zoukanJvmFlags = extra["zoukanJvmFlags"] as List<String>
@@ -59,7 +64,10 @@ val packageJdk: File = File(setting("zoukan.packageJdk", "ZOUKAN_PACKAGE_JDK") ?
 fun jdkTool(name: String) = File(packageJdk, "bin/$name${if (isWindows) ".exe" else ""}").absolutePath
 
 val packagingDir = layout.buildDirectory.dir("packaging")
-val inputDir = packagingDir.map { it.dir("input") }
+val launcherPropsDir = packagingDir.map { it.dir("launcher-props") }
+val launcherInputDir = packagingDir.map { it.dir("launcher-input") }
+val bundledDir = packagingDir.map { it.dir("bundled") }
+val updatesOutDir = packagingDir.map { it.dir("updates") }
 val runtimeDir = packagingDir.map { it.dir("runtime") }
 val appImageDir = packagingDir.map { it.dir("app") }
 val installersDir = packagingDir.map { it.dir("installers") }
@@ -187,26 +195,237 @@ fun signWindows(file: File) {
 
 // --- Tasks -----------------------------------------------------------------------------------
 
-/** The app's jar and its libraries, the input jpackage copies into the app. */
-val prepareAppJars = tasks.register<Sync>("prepareAppJars") {
+/** Stages bundled JARs, builds deterministic hot-update ZIPs, and writes manifest.json. */
+val prepareHotUpdatePayload = tasks.register("prepareHotUpdatePayload") {
     group = "zoukan packaging"
-    description = "Collects the app's jars and license files for jpackage (and on macOS signs native code in jars)"
-    from(tasks.named("jar"))
-    from(configurations.named("runtimeClasspath"))
-    from(rootProject.file("LICENSE")) {
-        into("licenses")
-        rename { "LICENSE-Apache-2.0.txt" }
+    description = "Collects app/deps jars, builds deterministic update zips, and writes manifest.json"
+    val appJarTask = tasks.named<Jar>("jar")
+    val runtimeCfg = configurations.named("runtimeClasspath")
+    dependsOn(appJarTask, runtimeCfg)
+
+    val appJarFile = appJarTask.flatMap { it.archiveFile }
+    val runtimeFiles: FileCollection = files(runtimeCfg)
+    val projectFiles: FileCollection = runtimeCfg.get()
+        .incoming
+        .artifactView { componentFilter { it is ProjectComponentIdentifier } }
+        .files
+    val apacheLicense = rootProject.file("LICENSE")
+    val mplLicense = rootProject.file("android-compat/LICENSE")
+    val version = zoukanVersion
+    val hostVersion = zoukanHostVersion
+    val platform = platformId
+    val macSignWork = isMac && macIdentity != null
+    val identityProp = macIdentity.orEmpty()
+    val bundledOut = bundledDir
+    val updatesOut = updatesOutDir
+
+    inputs.files(appJarFile)
+    inputs.files(runtimeFiles)
+    inputs.files(projectFiles)
+    inputs.file(apacheLicense)
+    inputs.file(mplLicense)
+    inputs.property("version", version)
+    inputs.property("hostVersion", hostVersion)
+    inputs.property("platform", platform)
+    inputs.property("identity", identityProp)
+    outputs.dir(bundledOut)
+    outputs.dir(updatesOut)
+
+    doLast {
+        fun jsonEscape(value: String): String = buildString(value.length + 8) {
+            for (ch in value) {
+                when (ch) {
+                    '"' -> append("\\\"")
+                    '\\' -> append("\\\\")
+                    '\b' -> append("\\b")
+                    '\u000C' -> append("\\f")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (ch.code < 0x20) append("\\u%04x".format(ch.code)) else append(ch)
+                }
+            }
+        }
+
+        fun sha256Hex(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            file.inputStream().use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read > 0) digest.update(buffer, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        fun writeDeterministicZip(destZip: File, jars: List<Pair<String, File>>) {
+            destZip.parentFile.mkdirs()
+            ZipOutputStream(destZip.outputStream().buffered()).use { zos ->
+                val buffer = ByteArray(64 * 1024)
+                for ((name, file) in jars.sortedBy { it.first }) {
+                    val entry = ZipEntry(name).apply { time = 0L }
+                    zos.putNextEntry(entry)
+                    file.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read > 0) zos.write(buffer, 0, read)
+                        }
+                    }
+                    zos.closeEntry()
+                }
+            }
+        }
+
+        val bundled = bundledOut.get().asFile.apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val updates = updatesOut.get().asFile.apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val licensesDir = File(bundled, "licenses").apply { mkdirs() }
+        apacheLicense.copyTo(File(licensesDir, "LICENSE-Apache-2.0.txt"), overwrite = true)
+        mplLicense.copyTo(File(licensesDir, "LICENSE-android-compat-MPL-2.0.txt"), overwrite = true)
+
+        val projectSet = projectFiles.files
+        val orderedSourceJars = mutableListOf<Pair<File, String>>()
+        val seenFiles = HashSet<File>()
+        val seenNames = HashSet<String>()
+
+        fun addJar(file: File, archive: String) {
+            if (!seenFiles.add(file)) return
+            if (file.isFile && file.extension.equals("pom", ignoreCase = true)) return
+            require(file.isFile && file.extension.equals("jar", ignoreCase = true)) {
+                "Expected JAR artifact on runtimeClasspath, got: $file"
+            }
+            val name = file.name
+            require(name.isNotEmpty() && '/' !in name && '\\' !in name && ".." !in name) {
+                "Unsafe jar name: $name"
+            }
+            require(seenNames.add(name)) { "Duplicate jar name on runtimeClasspath: $name" }
+            orderedSourceJars += file to archive
+        }
+
+        addJar(appJarFile.get().asFile, "app")
+        for (file in runtimeFiles.files) {
+            addJar(file, if (file in projectSet) "app" else "deps")
+        }
+
+        val work = File(temporaryDir, "codesign").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val stagedJars = orderedSourceJars.map { (src, archive) ->
+            val dest = File(bundled, src.name)
+            src.copyTo(dest, overwrite = true)
+            if (macSignWork) {
+                signNativeCodeInJar(dest, work)
+            }
+            Triple(dest.name, dest, archive)
+        }
+
+        val manifestJars = stagedJars.map { (name, file, archive) ->
+            listOf(name, sha256Hex(file), file.length().toString(), archive)
+        }
+
+        val appJars = stagedJars.filter { it.third == "app" }.map { it.first to it.second }
+        val depsJars = stagedJars.filter { it.third == "deps" }.map { it.first to it.second }
+        val appArchiveName = "Zoukan-$version-$platform-app.zip"
+        val depsArchiveName = if (depsJars.isNotEmpty()) "Zoukan-$version-$platform-deps.zip" else null
+
+        writeDeterministicZip(File(updates, appArchiveName), appJars)
+        if (depsArchiveName != null) {
+            writeDeterministicZip(File(updates, depsArchiveName), depsJars)
+        }
+
+        val manifestJson = buildString {
+            append("{\n")
+            append("  \"formatVersion\": 1,\n")
+            append("  \"version\": \"${jsonEscape(version)}\",\n")
+            append("  \"platform\": \"${jsonEscape(platform)}\",\n")
+            append("  \"minHostVersion\": $hostVersion,\n")
+            append("  \"mainClass\": \"zoukan.desktop.MainKt\",\n")
+            append("  \"appArchive\": \"${jsonEscape(appArchiveName)}\",\n")
+            if (depsArchiveName != null) {
+                append("  \"depsArchive\": \"${jsonEscape(depsArchiveName)}\",\n")
+            } else {
+                append("  \"depsArchive\": null,\n")
+            }
+            append("  \"jars\": [\n")
+            manifestJars.forEachIndexed { idx, entry ->
+                append("    {\n")
+                append("      \"name\": \"${jsonEscape(entry[0])}\",\n")
+                append("      \"sha256\": \"${entry[1]}\",\n")
+                append("      \"size\": ${entry[2]},\n")
+                append("      \"archive\": \"${jsonEscape(entry[3])}\"\n")
+                append("    }")
+                if (idx + 1 < manifestJars.size) append(',')
+                append('\n')
+            }
+            append("  ]\n")
+            append("}\n")
+        }
+
+        File(updates, "Zoukan-$version-$platform-manifest.json").writeText(manifestJson, Charsets.UTF_8)
+        File(bundled, "manifest.json").writeText(manifestJson, Charsets.UTF_8)
+        logger.lifecycle("Zoukan: prepared ${manifestJars.size} jars (${appJars.size} app, ${depsJars.size} deps) in $updates")
     }
-    from(rootProject.file("android-compat/LICENSE")) {
-        into("licenses")
-        rename { "LICENSE-android-compat-MPL-2.0.txt" }
+}
+
+/** Writes the pure-Java launcher's embedded configuration properties. */
+val generateLauncherProperties = tasks.register("generateLauncherProperties") {
+    group = "zoukan packaging"
+    description = "Generates zoukan-launcher.properties for the split bootstrapper JAR"
+    val out = launcherPropsDir
+    val version = zoukanVersion
+    val hostVersion = zoukanHostVersion
+    val platform = platformId
+    inputs.property("version", version)
+    inputs.property("hostVersion", hostVersion)
+    inputs.property("platform", platform)
+    outputs.dir(out)
+    doLast {
+        val dir = out.get().asFile.apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        File(dir, "zoukan-launcher.properties").writeText(
+            "bundledVersion=$version\nhostVersion=$hostVersion\nplatform=$platform\nmainClass=zoukan.desktop.MainKt\n",
+            Charsets.UTF_8,
+        )
     }
-    into(inputDir)
-    if (isMac && macIdentity != null) {
-        inputs.property("identity", macIdentity)
-        doLast {
-            val work = temporaryDir
-            destinationDir.listFiles { f -> f.extension == "jar" }!!.forEach { signNativeCodeInJar(it, work) }
+}
+
+/** Packages the zero-dependency bootstrapper JAR that jpackage launches. */
+val launcherJar = tasks.register<Jar>("launcherJar") {
+    group = "zoukan packaging"
+    description = "Builds zoukan-launcher.jar for jpackage --input"
+    val compileLauncher = tasks.named<JavaCompile>("compileLauncherJava")
+    dependsOn(compileLauncher, generateLauncherProperties)
+    archiveFileName.set("zoukan-launcher.jar")
+    destinationDirectory.set(launcherInputDir)
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+    from(compileLauncher.flatMap { it.destinationDirectory })
+    from(layout.projectDirectory.file("src/main/resources/zoukan-release-key.pem"))
+    from(generateLauncherProperties.map { it.outputs.files })
+    manifest {
+        attributes("Main-Class" to "zoukan.desktop.launcher.LauncherMain")
+    }
+    doFirst {
+        val dir = destinationDirectory.get().asFile
+        if (dir.exists()) {
+            dir.listFiles()?.filter { it.name != "zoukan-launcher.jar" }?.forEach { it.deleteRecursively() }
+        }
+    }
+    doLast {
+        val entries = destinationDirectory.get().asFile.listFiles()?.map { it.name }.orEmpty()
+        check(entries == listOf("zoukan-launcher.jar")) {
+            "launcher-input must contain only zoukan-launcher.jar, found $entries"
         }
     }
 }
@@ -240,9 +459,9 @@ val jlinkRuntime = tasks.register("jlinkRuntime") {
 val createDistributable = tasks.register("createDistributable") {
     group = "zoukan packaging"
     description = "Builds the app folder with jpackage"
-    dependsOn(prepareAppJars, jlinkRuntime)
-    val jar = tasks.named<Jar>("jar").flatMap { it.archiveFileName }
-    inputs.dir(inputDir)
+    dependsOn(launcherJar, prepareHotUpdatePayload, jlinkRuntime)
+    inputs.dir(launcherInputDir)
+    inputs.dir(bundledDir)
     inputs.dir(runtimeDir)
     inputs.files("packaging")
     inputs.property("version", zoukanVersion)
@@ -256,9 +475,10 @@ val createDistributable = tasks.register("createDistributable") {
         val args = mutableListOf(
             jdkTool("jpackage"), "--type", "app-image",
             "--dest", dest.absolutePath,
-            "--input", inputDir.get().asFile.absolutePath,
-            "--main-jar", jar.get(),
-            "--main-class", "zoukan.desktop.MainKt",
+            "--input", launcherInputDir.get().asFile.absolutePath,
+            "--main-jar", "zoukan-launcher.jar",
+            "--main-class", "zoukan.desktop.launcher.LauncherMain",
+            "--app-content", bundledDir.get().asFile.absolutePath,
             "--name", appName,
             "--app-version", zoukanVersion,
             "--vendor", appName,
@@ -297,6 +517,25 @@ val createDistributable = tasks.register("createDistributable") {
             isWindows -> signWindows(File(dest, "$appName/$appName.exe"))
             isMac && macIdentity == null ->
                 logger.warn("Zoukan: $appName.app is not signed with a Developer ID (ZOUKAN_MAC_SIGN_IDENTITY not set); Gatekeeper will warn")
+        }
+        val (bundledManifest, cfgFile) = when {
+            isWindows -> File(dest, "$appName/bundled/manifest.json") to File(dest, "$appName/app/$appName.cfg")
+            isMac -> File(dest, "$appName.app/Contents/bundled/manifest.json") to File(dest, "$appName.app/Contents/app/$appName.cfg")
+            else -> File(dest, "$appName/lib/bundled/manifest.json") to File(dest, "$appName/lib/app/$appName.cfg")
+        }
+        check(bundledManifest.isFile) { "Missing bundled manifest at ${bundledManifest.absolutePath}" }
+        check(cfgFile.isFile) { "Missing jpackage config at ${cfgFile.absolutePath}" }
+        val cfgLines = cfgFile.readLines()
+        val launcherJars = cfgLines
+            .filter { it.startsWith("app.classpath=") || it.startsWith("app.mainjar=") }
+            .flatMap { it.substringAfter('=').split(File.pathSeparatorChar, ',').map(String::trim) }
+            .filter { it.isNotEmpty() }
+        check(launcherJars.size == 1 && launcherJars.single().endsWith("zoukan-launcher.jar")) {
+            "Expected ${cfgFile.name} to reference only zoukan-launcher.jar, found $launcherJars"
+        }
+        val mainClassLine = cfgLines.firstOrNull { it.startsWith("app.mainclass=") }?.substringAfter('=')?.trim()
+        check(mainClassLine == "zoukan.desktop.launcher.LauncherMain") {
+            "Expected ${cfgFile.name} app.mainclass to be zoukan.desktop.launcher.LauncherMain, found $mainClassLine"
         }
         logger.lifecycle("Zoukan: app in $dest")
     }

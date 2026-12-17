@@ -1030,4 +1030,12 @@
     <string name="could_not_change_data_folder">Could not change the data folder</string>
     <string name="data_folder_is_synced">This folder is synced to the cloud (iCloud Drive or another service). Syncing a live database, settings and logs can corrupt them or upload private data.</string>
     <string name="data_folder_may_be_synced">This folder is in Desktop or Documents, which iCloud syncs when \"Desktop &amp; Documents Folders\" is on. Syncing a live database, settings and logs can corrupt them or upload private data.</string>
+    <string name="restart_to_update">Restart to update</string>
+    <string name="update_ready_banner">Zoukan %1$s is ready to install.</string>
+    <string name="update_ready_to_restart">%1$s is ready. Restart Zoukan to finish updating.</string>
+    <string name="download_updates_automatically">Download updates automatically</string>
+    <string name="download_updates_automatically_summary">Stage app updates in the background and prompt to restart</string>
+    <string name="could_not_restart_for_update">Could not restart to update</string>
+    <string name="update_ready_notification">Zoukan %1$s is ready. Restart Zoukan to update.</string>
+    <string name="dismiss">Dismiss</string>
 </resources>

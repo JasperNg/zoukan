@@ -22,12 +22,14 @@ import xyz.nulldev.androidcompat.util.rethrowIfFatal
 import zoukan.desktop.Platform
 import zoukan.desktop.ZoukanDirs
 import zoukan.desktop.app.AppVersion
+import zoukan.desktop.app.Version
 import zoukan.desktop.compat.localized
 import zoukan.desktop.download.SafeDelete
 import zoukan.desktop.secrets.SecretStore
 import zoukan.desktop.tray.Notifications
 import zoukan.i18n.desktop.DMR
 import zoukan.i18n.desktop.install_zoukan_version_from_about
+import zoukan.i18n.desktop.update_ready_notification
 import java.io.File
 import java.io.IOException
 import java.nio.file.FileSystems
@@ -65,6 +67,10 @@ object Updates {
             check = { checker.check(includePrereleases().get()) },
             download = { asset, progress ->
                 downloadVerified(checker, asset, Injekt.get<ZoukanDirs>().updates, releaseSignature, signature, progress)
+            },
+            canHotUpdate = { release -> canHotUpdate(release) },
+            stageHotUpdate = { release, progress ->
+                hotUpdateStore().stage(checker, release, progress = progress)
             },
         )
     }
@@ -144,6 +150,47 @@ object Updates {
 
     private val releaseSignature: ReleaseSignature get() = releaseSignatureForTests ?: builtInReleaseSignature
 
+    /**
+     * Tests only: overrides [isHotUpdateSupported], the hot-update store directory, and the
+     * bundled JAR directory.
+     */
+    @Volatile
+    internal var hotUpdateSupportedForTests: Boolean? = null
+
+    @Volatile
+    internal var hotUpdatesDirForTests: File? = null
+
+    @Volatile
+    internal var bundledDirForTests: File? = null
+
+    fun isHotUpdateSupported(
+        platform: Platform = Platform.current,
+        packaged: Boolean = System.getProperty("zoukan.packaged") == "true",
+    ): Boolean = hotUpdateSupportedForTests ?: (packaged && platform != Platform.LINUX)
+
+    internal fun hotUpdatesDir(): File =
+        hotUpdatesDirForTests
+            ?: System.getProperty(HotUpdateStore.HOT_UPDATE_DIR_PROPERTY)?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: runCatching { Injekt.get<ZoukanDirs>().hotUpdates }.getOrNull()
+            ?: System.getProperty(HotUpdateStore.LAUNCHER_HOT_UPDATE_DIR_PROPERTY)?.takeIf { it.isNotBlank() }?.let(::File)
+            ?: ZoukanDirs.default().hotUpdates
+
+    internal fun hotUpdateStore(): HotUpdateStore = HotUpdateStore(
+        dir = hotUpdatesDir(),
+        bundledDir = bundledDirForTests ?: HotUpdateStore.defaultBundledDir(),
+        releaseSignature = releaseSignature,
+    )
+
+    fun canHotUpdate(release: UpdateChecker.Release): Boolean {
+        if (!isHotUpdateSupported()) return false
+        if (release.hotUpdate == null) return false
+        val state = runCatching { hotUpdateStore().readStateOrNull() }.getOrNull()
+        if (state != null && release.version.toString() in state.failedVersions && release.asset != null) {
+            return false
+        }
+        return true
+    }
+
     val state: StateFlow<UpdateStates.State> get() = states.state
 
     private val _installing = MutableStateFlow(false)
@@ -155,6 +202,9 @@ object Updates {
 
     /** Check for updates once a day while the app runs. */
     fun autoCheck() = store.getBoolean("zoukan_update_check", true)
+
+    /** Automatically download and stage hot updates when an automatic check finds one. */
+    fun autoDownload() = store.getBoolean("zoukan_update_auto_download", true)
 
     fun includePrereleases() = store.getBoolean("zoukan_update_prereleases", false)
 
@@ -176,6 +226,22 @@ object Updates {
         now: () -> Long = System::currentTimeMillis,
     ) {
         if (job?.isActive == true || platform == Platform.LINUX) return
+        if (isHotUpdateSupported(platform)) {
+            runCatching {
+                val pending = hotUpdateStore().readPendingVersion()
+                if (pending != null && pending > AppVersion.version && state.value == UpdateStates.State.Idle) {
+                    val syntheticRelease = UpdateChecker.Release(
+                        version = pending,
+                        tag = AppVersion.TAG_PREFIX + pending,
+                        name = "Zoukan $pending",
+                        notes = "",
+                        pageUrl = "",
+                        asset = null,
+                    )
+                    states.markReadyToRestart(syntheticRelease, pending)
+                }
+            }.onFailure { logcat(LogPriority.WARN, it) { "Could not inspect hot-update state at startup" } }
+        }
         job = scope.launch {
             delay(30.seconds)
             if (isCheckDue(now())) {
@@ -203,9 +269,22 @@ object Updates {
         when (result) {
             is UpdateChecker.Result.Available -> {
                 val version = result.release.version.toString()
+                if (!manual && autoDownload().get() && canHotUpdate(result.release)) {
+                    states.download(result.release)
+                }
                 if (!manual && notifiedVersion().get() != version) {
                     notifiedVersion().set(version)
-                    Notifications.post(localized(MR.strings.update_check_notification_update_available), localized(DMR.strings.install_zoukan_version_from_about, version))
+                    if (states.state.value is UpdateStates.State.ReadyToRestart) {
+                        Notifications.post(
+                            "Update ready",
+                            localized(DMR.strings.update_ready_notification, version),
+                        )
+                    } else {
+                        Notifications.post(
+                            localized(MR.strings.update_check_notification_update_available),
+                            localized(DMR.strings.install_zoukan_version_from_about, version),
+                        )
+                    }
                 }
             }
             is UpdateChecker.Result.Failed -> logcat(LogPriority.WARN) { "Update check failed: ${result.message}" }
@@ -215,6 +294,42 @@ object Updates {
 
     suspend fun download(release: UpdateChecker.Release) {
         states.download(release)
+    }
+
+    /**
+     * Verifies the staged hot update for [version], runs [prepareExit], relaunches Zoukan with
+     * `--wait-pid`, and exits via [quit]. Rejects concurrent installs or restarts.
+     */
+    fun restartForHotUpdate(version: Version, prepareExit: () -> Unit, quit: () -> Unit) =
+        restartForHotUpdate(
+            version = version,
+            prepareExit = prepareExit,
+            quit = quit,
+            launch = { ProcessBuilder(it).start() },
+            commandProvider = { AppRestarter.relaunchCommand() },
+        )
+
+    internal fun restartForHotUpdate(
+        version: Version,
+        prepareExit: () -> Unit = {},
+        quit: () -> Unit,
+        launch: (List<String>) -> Unit = { ProcessBuilder(it).start() },
+        commandProvider: () -> List<String> = { AppRestarter.relaunchCommand() },
+    ) {
+        if (!_installing.compareAndSet(false, true)) return
+        try {
+            AppRestarter.restartForHotUpdate(
+                version = version,
+                hotUpdateStore = hotUpdateStore(),
+                prepareExit = prepareExit,
+                launch = launch,
+                quit = quit,
+                onRejected = { reason -> states.restartRejected(version, reason) },
+                commandProvider = commandProvider,
+            )
+        } finally {
+            _installing.value = false
+        }
     }
 
     /**
