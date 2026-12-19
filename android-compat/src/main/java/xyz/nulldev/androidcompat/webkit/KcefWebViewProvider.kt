@@ -90,6 +90,7 @@ import org.cef.network.CefPostDataElement
 import org.cef.network.CefRequest
 import org.cef.network.CefResponse
 // ZOUKAN -->
+import org.cef.network.CefURLRequest
 import uy.kohesive.injekt.injectLazy
 // ZOUKAN <--
 import java.awt.Rectangle
@@ -112,6 +113,7 @@ class KcefWebViewProvider(
     // ZOUKAN -->
     // Lifecycle, JS bridge, and cleanup collaborators; mappings stays a field for thread-safety tests
     private val lifecycle = KcefLifecycleState(cleanupRegistry)
+    internal val originHeaders = KcefOriginHeaders()
     private val jsBridge = KcefJsBridge(
         isDestroyed = { lifecycle.destroyed },
         postToLooper = { handler.post(it) },
@@ -584,6 +586,17 @@ class KcefWebViewProvider(
     private inner class ResourceRequestHandler(
         private val isNavigation: Boolean,
     ) : CefResourceRequestHandlerAdapter() {
+        override fun onResourceLoadComplete(
+            browser: CefBrowser?,
+            frame: CefFrame?,
+            request: CefRequest,
+            response: CefResponse?,
+            status: CefURLRequest.Status?,
+            receivedContentLength: Long,
+        ) {
+            NativeCallback.guard(Unit, "WebView header cleanup") { originHeaders.complete(request) }
+        }
+
         // ZOUKAN <--
         override fun onBeforeResourceLoad(
             browser: CefBrowser?,
@@ -604,6 +617,12 @@ class KcefWebViewProvider(
                     return true
                 }
             }
+            // Match each destination, including subresources and redirects, while the request is writable.
+            val headersReady = NativeCallback.guard(false, "WebView custom headers") {
+                originHeaders.applyTo(request)
+                true
+            }
+            if (!headersReady) return true
             // ZOUKAN <--
 
             // TODO: we should be calling this on the handler, since CEF calls us on its IO thread
@@ -1006,7 +1025,10 @@ class KcefWebViewProvider(
         lifecycle.markDestroyed(
             owner = this,
             postToLooper = { handler.post(it) },
-            onClear = { jsBridge.clearPendingChunks() },
+            onClear = {
+                originHeaders.reset()
+                jsBridge.clearPendingChunks()
+            },
         )
         // ZOUKAN <--
     }
@@ -1151,8 +1173,9 @@ class KcefWebViewProvider(
         // ZOUKAN -->
         if (postedToLooper { stopLoading() }) return
         if (ignoredAfterDestroy("stopLoading")) return
+        // Setup can fail before the first page creates a browser. Cleanup must still reach destroy().
+        browser?.stopLoad()
         // ZOUKAN <--
-        browser!!.stopLoad()
     }
 
     override fun reload() {

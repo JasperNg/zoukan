@@ -51,6 +51,21 @@ class KcefWebViewProviderTest {
     }
 
     @Test
+    fun `cleanup before the first page preserves the setup failure`() {
+        val provider = provider()
+        val setupFailure = IllegalStateException("Unsupported WebView feature")
+        val failure = runCatching {
+            try {
+                throw setupFailure
+            } finally {
+                provider.stopLoading()
+                provider.destroy()
+            }
+        }.exceptionOrNull()
+        failure shouldBe setupFailure
+    }
+
+    @Test
     fun `calls after destroy are ignored`() {
         val provider = provider()
         provider.destroy()

@@ -10,6 +10,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import org.cef.browser.CefBrowser
 import org.cef.browser.CefFrame
 import org.cef.handler.CefLoadHandlerAdapter
@@ -124,6 +125,28 @@ class WebViewFrameCallbacksTest {
         "",
         BoolRef(),
     )
+
+    @Test
+    fun `requests without custom headers leave the browser headers alone`() {
+        val page = frame(true, "https://example.org/")
+        val resource = request("https://example.org/data")
+        resourceHandler(page, resource, false).onBeforeResourceLoad(null, page, resource) shouldBe false
+        verify(exactly = 0) {
+            resource.setHeaderByName(any(), any(), any())
+            resource.setHeaderMap(any())
+        }
+    }
+
+    @Test
+    fun `a WebView drops its origin rules when destroyed`() {
+        val page = frame(true, "https://example.org/")
+        provider.originHeaders.add("X-Requested-With", "", setOf("https://example.org"))
+        val resource = request("https://example.org/data")
+        resourceHandler(page, resource, false).onBeforeResourceLoad(null, page, resource) shouldBe false
+        verify(exactly = 1) { resource.setHeaderByName("X-Requested-With", "", true) }
+        provider.destroy()
+        provider.originHeaders.forUrl("https://example.org/") shouldBe emptyMap()
+    }
 
     @Test
     fun `an iframe load does not start the page`() {
