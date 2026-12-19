@@ -1,4 +1,4 @@
-// ZOUKAN -->
+// ZOUKAN: whole file -->
 package xyz.nulldev.androidcompat.webkit
 
 import org.cef.network.CefRequest
@@ -74,4 +74,4 @@ internal class KcefOriginHeaders {
         val reserved = setOf("host", "connection", "content-length", "transfer-encoding", "upgrade", "proxy-authorization")
     }
 }
-// ZOUKAN <--
+// ZOUKAN: whole file <--

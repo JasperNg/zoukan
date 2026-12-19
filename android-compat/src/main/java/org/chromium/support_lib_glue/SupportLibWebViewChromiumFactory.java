@@ -33,9 +33,11 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
     private static final String[] sWebViewSupportedFeatures =
             new String[] {
                 "USER_AGENT_METADATA",
-                // ZOUKAN: extension WebViews expose their own profile for custom request headers.
+                // ZOUKAN -->
+                // Extension WebViews expose their own profile for custom request headers.
                 "MULTI_PROFILE",
                 "CUSTOM_REQUEST_HEADERS",
+                // ZOUKAN <--
             };
 
     public SupportLibWebViewChromiumFactory() {
@@ -79,7 +81,9 @@ public class SupportLibWebViewChromiumFactory implements WebViewProviderFactoryB
 
     @Override
     public String[] getSupportedFeatures() {
-        return sWebViewSupportedFeatures.clone(); // ZOUKAN: do not share mutable state across extensions
+        // ZOUKAN -->
+        return sWebViewSupportedFeatures.clone();
+        // ZOUKAN <--
     }
 
     @Override

@@ -1,4 +1,4 @@
-// ZOUKAN -->
+// ZOUKAN: whole file -->
 package xyz.nulldev.androidcompat.webkit
 
 import okhttp3.HttpUrl
@@ -56,4 +56,4 @@ internal class KcefOriginRule private constructor(
         }
     }
 }
-// ZOUKAN <--
+// ZOUKAN: whole file <--

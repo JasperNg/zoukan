@@ -1,4 +1,4 @@
-// ZOUKAN -->
+// ZOUKAN: whole file -->
 package org.chromium.support_lib_glue
 
 import android.webkit.WebView
@@ -36,4 +36,4 @@ internal object SupportLibHeaderProfile {
         }
     }
 }
-// ZOUKAN <--
+// ZOUKAN: whole file <--
